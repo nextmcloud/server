@@ -326,25 +326,34 @@ class PreviewMigrationService {
 		$current = $path;
 
 		$rootFolderId = $this->rootFolder->getMountPoint()->getNumericStorageId();
-		while (true) {
-			$appDataPath = $this->previewRootPath . $current;
-			$qb = $this->connection->getQueryBuilder();
-			$qb->delete('filecache')
-				->where($qb->expr()->eq('path_hash', $qb->createNamedParameter(md5($appDataPath))))
-				->andWhere($qb->expr()->eq(
-					'storage',
-					$qb->createNamedParameter($rootFolderId),
-				))
-				->executeStatement();
 
-			$current = dirname($current);
-			if ($current === '/' || $current === '.' || $current === '') {
-				break;
-			}
+		// Commit the whole upward walk at once instead of once per ancestor level.
+		$this->connection->beginTransaction();
+		try {
+			while (true) {
+				$appDataPath = $this->previewRootPath . $current;
+				$qb = $this->connection->getQueryBuilder();
+				$qb->delete('filecache')
+					->where($qb->expr()->eq('path_hash', $qb->createNamedParameter(md5($appDataPath))))
+					->andWhere($qb->expr()->eq(
+						'storage',
+						$qb->createNamedParameter($rootFolderId),
+					))
+					->executeStatement();
 
-			if ($this->folderHasChildren($rootFolderId, $this->previewRootPath . $current)) {
-				break;
+				$current = dirname($current);
+				if ($current === '/' || $current === '.' || $current === '') {
+					break;
+				}
+
+				if ($this->folderHasChildren($rootFolderId, $this->previewRootPath . $current)) {
+					break;
+				}
 			}
+			$this->connection->commit();
+		} catch (\Throwable $e) {
+			$this->connection->rollBack();
+			throw $e;
 		}
 	}
 
