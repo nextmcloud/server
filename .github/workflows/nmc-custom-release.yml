@@ -168,7 +168,7 @@ jobs:
 
   assemble-custom:
     needs: prepare-release
-    uses: nextmcloud/.github/.github/workflows/nmc-custom-assembly.yml@master
+    uses: nextmcloud/.github/.github/workflows/nmc-custom-assembly.yml@nmc/2027-custom-build-memurats
     with:
       trunk: 'master'
       stable: ${{ needs.prepare-release.outputs.stable }}
@@ -179,7 +179,7 @@ jobs:
     needs:
       - prepare-release
       - assemble-custom
-    uses: nextmcloud/.github/.github/workflows/nmc-custom-server-build.yml@master
+    uses: nextmcloud/.github/.github/workflows/nmc-custom-server-build.yml@nmc/2027-custom-build-memurats
     with:
       stable: ${{ needs.prepare-release.outputs.stable }}
       assembly: ${{ needs.prepare-release.outputs.assembly }}
