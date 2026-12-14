@@ -1,76 +1,71 @@
 <?php
+
+declare(strict_types=1);
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Bjoern Schiessle <bjoern@schiessle.org>
- * @author Björn Schießle <bjoern@schiessle.org>
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Clark Tomlinson <fallen013@gmail.com>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\Encryption\Tests;
 
 use OC\Files\View;
 use OCA\Encryption\Crypto\Crypt;
 use OCA\Encryption\Util;
+use OCP\Config\IUserConfig;
 use OCP\Files\Mount\IMountPoint;
-use OCP\Files\Storage;
-use OCP\IConfig;
-use OCP\IUser;
+use OCP\Files\Storage\IStorage;
+use OCP\IAppConfig;
 use OCP\IUserManager;
-use OCP\IUserSession;
 use PHPUnit\Framework\MockObject\MockObject;
 use Test\TestCase;
 
 class UtilTest extends TestCase {
-	private static $tempStorage = [];
 
-	/** @var \OCP\IConfig|\PHPUnit\Framework\MockObject\MockObject */
-	private $configMock;
+	protected Util $instance;
+	protected static $tempStorage = [];
 
-	/** @var \OC\Files\View|\PHPUnit\Framework\MockObject\MockObject */
-	private $filesMock;
+	protected IAppConfig&MockObject $appConfigMock;
+	protected IUserConfig&MockObject $userConfigMock;
+	protected View&MockObject $filesMock;
+	protected IUserManager&MockObject $userManagerMock;
+	protected IMountPoint&MockObject $mountMock;
 
-	/** @var \OCP\IUserManager|\PHPUnit\Framework\MockObject\MockObject */
-	private $userManagerMock;
+	protected function setUp(): void {
+		parent::setUp();
+		self::$tempStorage = [];
+		$this->mountMock = $this->createMock(IMountPoint::class);
+		$this->filesMock = $this->createMock(View::class);
+		$this->userManagerMock = $this->createMock(IUserManager::class);
 
-	/** @var \OCP\Files\Mount\IMountPoint|\PHPUnit\Framework\MockObject\MockObject */
-	private $mountMock;
+		/** @var Crypt $cryptMock */
+		$cryptMock = $this->getMockBuilder(Crypt::class)
+			->disableOriginalConstructor()
+			->getMock();
 
-	/** @var Util */
-	private $instance;
+		$this->appConfigMock = $this->createMock(IAppConfig::class);
+		$this->userConfigMock = $this->createMock(IUserConfig::class);
 
-	public function testSetRecoveryForUser() {
-		$this->instance->setRecoveryForUser('1');
-		$this->assertArrayHasKey('recoveryEnabled', self::$tempStorage);
+		$this->userConfigMock->expects($this->any())
+			->method('getValueBool')
+			->willReturnCallback(function (string $userId, string $app, string $key, bool $default = false): bool {
+				return self::$tempStorage[$key] ?? $default;
+			});
+
+		$this->instance = new Util($this->filesMock, $cryptMock, $this->appConfigMock, $this->userConfigMock, $this->userManagerMock);
 	}
 
-	public function testIsRecoveryEnabledForUser() {
+	public function testIsRecoveryEnabledForUser(): void {
+		self::$tempStorage['recoveryEnabled'] = true;
 		$this->assertTrue($this->instance->isRecoveryEnabledForUser('admin'));
 
 		// Assert recovery will return default value if not set
 		unset(self::$tempStorage['recoveryEnabled']);
-		$this->assertEquals(0, $this->instance->isRecoveryEnabledForUser('admin'));
+		$this->assertFalse($this->instance->isRecoveryEnabledForUser('admin'));
 	}
 
-	public function testUserHasFiles() {
+	public function testUserHasFiles(): void {
 		$this->filesMock->expects($this->once())
 			->method('file_exists')
 			->willReturn(true);
@@ -78,130 +73,97 @@ class UtilTest extends TestCase {
 		$this->assertTrue($this->instance->userHasFiles('admin'));
 	}
 
-	protected function setUp(): void {
-		parent::setUp();
-		$this->mountMock = $this->createMock(IMountPoint::class);
-		$this->filesMock = $this->createMock(View::class);
-		$this->userManagerMock = $this->createMock(IUserManager::class);
-
-		/** @var \OCA\Encryption\Crypto\Crypt $cryptMock */
-		$cryptMock = $this->getMockBuilder(Crypt::class)
-			->disableOriginalConstructor()
-			->getMock();
-
-		$user = $this->createMock(IUser::class);
-		$user->expects($this->any())
-			->method('getUID')
-			->willReturn('admin');
-
-		/** @var IUserSession|MockObject $userSessionMock */
-		$userSessionMock = $this->createMock(IUserSession::class);
-		$userSessionMock->expects($this->any())
-			->method('getUser')
-			->willReturn($user);
-		$userSessionMock->expects($this->any())
-			->method('isLoggedIn')
+	public function testGetOwner(): void {
+		$this->userManagerMock->expects($this->once())
+			->method('userExists')
+			->with('alice')
 			->willReturn(true);
 
-		$this->configMock = $this->createMock(IConfig::class);
-
-		$this->configMock->expects($this->any())
-			->method('getUserValue')
-			->willReturnCallback([$this, 'getValueTester']);
-
-		$this->configMock->expects($this->any())
-			->method('setUserValue')
-			->willReturnCallback([$this, 'setValueTester']);
-
-		$this->instance = new Util($this->filesMock, $cryptMock, $userSessionMock, $this->configMock, $this->userManagerMock);
+		$this->assertSame('alice', $this->instance->getOwner('/alice/files/report.txt'));
 	}
 
-	/**
-	 * @param $userId
-	 * @param $app
-	 * @param $key
-	 * @param $value
-	 */
-	public function setValueTester($userId, $app, $key, $value) {
-		self::$tempStorage[$key] = $value;
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'malformedOwnerPathProvider')]
+	public function testGetOwnerRejectsMalformedPath(string $path): void {
+		$this->userManagerMock->expects($this->never())
+			->method('userExists');
+
+		$this->expectException(\BadMethodCallException::class);
+
+		$this->instance->getOwner($path);
 	}
 
-	/**
-	 * @param $userId
-	 * @param $app
-	 * @param $key
-	 * @param $default
-	 * @return mixed
-	 */
-	public function getValueTester($userId, $app, $key, $default) {
-		if (!empty(self::$tempStorage[$key])) {
-			return self::$tempStorage[$key];
-		}
-		return $default ?: null;
+	public static function malformedOwnerPathProvider(): array {
+		return [
+			['alice/files/report.txt'],
+			['/'],
+			['//alice/files/report.txt'],
+		];
 	}
 
-	/**
-	 * @dataProvider dataTestIsMasterKeyEnabled
-	 *
-	 * @param string $value
-	 * @param bool $expect
-	 */
-	public function testIsMasterKeyEnabled($value, $expect) {
-		$this->configMock->expects($this->once())->method('getAppValue')
-			->with('encryption', 'useMasterKey', '1')->willReturn($value);
+	public function testGetOwnerRejectsUnknownUser(): void {
+		$this->userManagerMock->expects($this->once())
+			->method('userExists')
+			->with('deleted-user')
+			->willReturn(false);
+
+		$this->expectException(\BadMethodCallException::class);
+
+		$this->instance->getOwner('/deleted-user/files/report.txt');
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataTestIsMasterKeyEnabled')]
+	public function testIsMasterKeyEnabled(bool $value, bool $expect): void {
+		$this->appConfigMock->expects($this->once())->method('getValueBool')
+			->with('encryption', 'useMasterKey', true)->willReturn($value);
 		$this->assertSame($expect,
 			$this->instance->isMasterKeyEnabled()
 		);
 	}
 
-	public function dataTestIsMasterKeyEnabled() {
+	public static function dataTestIsMasterKeyEnabled(): array {
 		return [
-			['0', false],
-			['1', true]
+			[false, false],
+			[true, true]
 		];
 	}
 
 	/**
-	 * @dataProvider dataTestShouldEncryptHomeStorage
-	 * @param string $returnValue return value from getAppValue()
+	 * @param bool $returnValue return value from getValueBool()
 	 * @param bool $expected
 	 */
-	public function testShouldEncryptHomeStorage($returnValue, $expected) {
-		$this->configMock->expects($this->once())->method('getAppValue')
-			->with('encryption', 'encryptHomeStorage', '1')
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataTestShouldEncryptHomeStorage')]
+	public function testShouldEncryptHomeStorage(bool $returnValue, bool $expected): void {
+		$this->appConfigMock->expects($this->once())->method('getValueBool')
+			->with('encryption', 'encryptHomeStorage', true)
 			->willReturn($returnValue);
 
 		$this->assertSame($expected,
 			$this->instance->shouldEncryptHomeStorage());
 	}
 
-	public function dataTestShouldEncryptHomeStorage() {
+	public static function dataTestShouldEncryptHomeStorage(): array {
 		return [
-			['1', true],
-			['0', false]
+			[true, true],
+			[false, false]
 		];
 	}
 
-	/**
-	 * @dataProvider dataTestSetEncryptHomeStorage
-	 * @param $value
-	 * @param $expected
-	 */
-	public function testSetEncryptHomeStorage($value, $expected) {
-		$this->configMock->expects($this->once())->method('setAppValue')
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'dataTestSetEncryptHomeStorage')]
+	public function testSetEncryptHomeStorage(bool $value, bool $expected): void {
+		$this->appConfigMock->expects($this->once())->method('setValueBool')
 			->with('encryption', 'encryptHomeStorage', $expected);
 		$this->instance->setEncryptHomeStorage($value);
 	}
 
-	public function dataTestSetEncryptHomeStorage() {
+	public static function dataTestSetEncryptHomeStorage(): array {
 		return [
-			[true, '1'],
-			[false, '0']
+			[true, true],
+			[false, false]
 		];
 	}
 
-	public function testGetStorage() {
-		$return = $this->getMockBuilder(Storage::class)
+	public function testGetStorage(): void {
+		$return = $this->getMockBuilder(IStorage::class)
 			->disableOriginalConstructor()
 			->getMock();
 

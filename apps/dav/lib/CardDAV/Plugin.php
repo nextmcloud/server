@@ -1,34 +1,22 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Georg Ehrke <oc.list@georgehrke.com>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\DAV\CardDAV;
 
 use OCA\DAV\CardDAV\Xml\Groups;
+use Sabre\CardDAV\ICard;
+use Sabre\DAV\Exception\ReportNotSupported;
 use Sabre\DAV\INode;
 use Sabre\DAV\PropFind;
 use Sabre\DAV\Server;
 
 class Plugin extends \Sabre\CardDAV\Plugin {
+	#[\Override]
 	public function initialize(Server $server) {
 		$server->on('propFind', [$this, 'propFind']);
 		parent::initialize($server);
@@ -40,6 +28,7 @@ class Plugin extends \Sabre\CardDAV\Plugin {
 	 * @param string $principal
 	 * @return string|null
 	 */
+	#[\Override]
 	protected function getAddressbookHomeForPrincipal($principal) {
 		if (strrpos($principal, 'principals/users', -strlen($principal)) !== false) {
 			[, $principalId] = \Sabre\Uri\split($principal);
@@ -70,5 +59,85 @@ class Plugin extends \Sabre\CardDAV\Plugin {
 				return new Groups($node->getContactsGroups());
 			});
 		}
+	}
+
+	/**
+	 * This function handles the addressbook-query REPORT.
+	 *
+	 * This report is used by the client to filter an addressbook based on a
+	 * complex query.
+	 *
+	 * @param \Sabre\CardDAV\Xml\Request\AddressBookQueryReport $report
+	 */
+	#[\Override]
+	protected function addressbookQueryReport($report) {
+		$depth = $this->server->getHTTPDepth(0);
+
+		if ($depth === 0) {
+			$candidateNodes = [
+				$this->server->tree->getNodeForPath($this->server->getRequestUri()),
+			];
+			if (!$candidateNodes[0] instanceof ICard) {
+				throw new ReportNotSupported('The addressbook-query report is not supported on this url with Depth: 0');
+			}
+		} else {
+			$candidateNodes = $this->server->tree->getChildren($this->server->getRequestUri());
+		}
+
+		$validNodes = [];
+		foreach ($candidateNodes as $node) {
+			if (!$node instanceof ICard) {
+				continue;
+			}
+
+			if (!$this->validateFilters($node->get(), $report->filters, $report->test)) {
+				continue;
+			}
+
+			$validNodes[] = $node;
+
+			if ($report->limit && $report->limit <= count($validNodes)) {
+				// We hit the maximum number of items, we can stop now.
+				break;
+			}
+		}
+
+		$result = [];
+		foreach ($validNodes as $validNode) {
+			$contentType = $report->contentType;
+			// we theoretically support versions  3.0 and 4.0 so $vcardType should be dyncamic depending on the node
+			if (method_exists($validNode, 'getVersion') && $validNode->getVersion()) {
+				$contentType .= '; version=' . $validNode->getVersion();
+			} elseif ($report->version) {
+				$contentType .= '; version=' . $report->version;
+			}
+			$vcardType = $this->negotiateVCard(
+				$contentType
+			);
+			if ($depth === 0) {
+				$href = $this->server->getRequestUri();
+			} else {
+				$href = $this->server->getRequestUri() . '/' . $validNode->getName();
+			}
+
+			/** @psalm-suppress DeprecatedMethod */
+			[$props] = $this->server->getPropertiesForPath($href, $report->properties, 0);
+
+			if (isset($props[200]['{' . self::NS_CARDDAV . '}address-data'])) {
+				$props[200]['{' . self::NS_CARDDAV . '}address-data'] = $this->convertVCard(
+					$props[200]['{' . self::NS_CARDDAV . '}address-data'],
+					$vcardType,
+					$report->addressDataProperties
+				);
+			}
+			$result[] = $props;
+		}
+
+		$prefer = $this->server->getHTTPPrefer();
+
+		$this->server->httpResponse->setStatus(207);
+		$this->server->httpResponse->setHeader('Content-Type', 'application/xml; charset=utf-8');
+		$this->server->httpResponse->setHeader('Vary', 'Brief,Prefer');
+		$this->server->httpResponse->setBody($this->server->generateMultiStatus($result, $prefer['return'] === 'minimal'));
 	}
 }

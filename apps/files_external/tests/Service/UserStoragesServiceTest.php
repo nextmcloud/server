@@ -1,73 +1,55 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Robin McCorkell <robin@mccorkell.me.uk>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Vincent Petry <vincent@nextcloud.com>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\Files_External\Tests\Service;
 
-use OC\Files\Filesystem;
-
+use OC\User\User;
+use OCA\Files_External\Event\StorageCreatedEvent;
+use OCA\Files_External\Event\StorageDeletedEvent;
 use OCA\Files_External\Lib\StorageConfig;
+use OCA\Files_External\NotFoundException;
 use OCA\Files_External\Service\GlobalStoragesService;
 use OCA\Files_External\Service\StoragesService;
 use OCA\Files_External\Service\UserStoragesService;
+use OCP\Files\Events\InvalidateMountCacheEvent;
+use OCP\IUserManager;
 use OCP\IUserSession;
+use OCP\Log\Audit\CriticalActionPerformedEvent;
+use OCP\Server;
+use PHPUnit\Framework\MockObject\MockObject;
 use Test\Traits\UserTrait;
 
-/**
- * @group DB
- */
-class UserStoragesServiceTest extends StoragesServiceTest {
+#[\PHPUnit\Framework\Attributes\Group(name: 'DB')]
+class UserStoragesServiceTest extends StoragesServiceTestCase {
 	use UserTrait;
 
-	private $user;
+	protected User $user;
 
-	private $userId;
-
-	/**
-	 * @var StoragesService
-	 */
-	protected $globalStoragesService;
+	protected string $userId;
+	protected StoragesService $globalStoragesService;
 
 	protected function setUp(): void {
 		parent::setUp();
 
-		$this->globalStoragesService = new GlobalStoragesService($this->backendService, $this->dbConfig, $this->mountCache, $this->eventDispatcher);
+		$this->globalStoragesService = new GlobalStoragesService($this->backendService, $this->dbConfig, $this->eventDispatcher, $this->appConfig);
 
 		$this->userId = $this->getUniqueID('user_');
 		$this->createUser($this->userId, $this->userId);
-		$this->user = \OC::$server->getUserManager()->get($this->userId);
+		$this->user = Server::get(IUserManager::class)->get($this->userId);
 
-		/** @var \OCP\IUserSession|\PHPUnit\Framework\MockObject\MockObject $userSession */
+		/** @var IUserSession&MockObject $userSession */
 		$userSession = $this->createMock(IUserSession::class);
 		$userSession
 			->expects($this->any())
 			->method('getUser')
 			->willReturn($this->user);
 
-		$this->service = new UserStoragesService($this->backendService, $this->dbConfig, $userSession, $this->mountCache, $this->eventDispatcher);
+		$this->service = new UserStoragesService($this->backendService, $this->dbConfig, $userSession, $this->eventDispatcher, $this->appConfig);
 	}
 
 	private function makeTestStorageData() {
@@ -86,7 +68,7 @@ class UserStoragesServiceTest extends StoragesServiceTest {
 		]);
 	}
 
-	public function testAddStorage() {
+	public function testAddStorage(): void {
 		$storage = $this->makeTestStorageData();
 
 		$newStorage = $this->service->addStorage($storage);
@@ -99,22 +81,21 @@ class UserStoragesServiceTest extends StoragesServiceTest {
 		$this->assertEquals($storage->getBackend(), $newStorage->getBackend());
 		$this->assertEquals($storage->getAuthMechanism(), $newStorage->getAuthMechanism());
 		$this->assertEquals($storage->getBackendOptions(), $newStorage->getBackendOptions());
+		$expectedMountOptions = $storage->getMountOptions();
+		$actualMountOptions = $newStorage->getMountOptions();
+		ksort($expectedMountOptions);
+		ksort($actualMountOptions);
+		$this->assertSame($expectedMountOptions, $actualMountOptions);
 		$this->assertEquals(0, $newStorage->getStatus());
 
-		// hook called once for user
-		$this->assertHookCall(
-			current(self::$hookCalls),
-			Filesystem::signal_create_mount,
-			$storage->getMountPoint(),
-			\OCA\Files_External\MountConfig::MOUNT_TYPE_USER,
-			$this->userId
-		);
+		$this->assertDispatchedEvents([StorageCreatedEvent::class, InvalidateMountCacheEvent::class]);
+		$this->assertEquals([$this->userId], $this->dispatchedEvents[0]->getNewConfig()->getApplicableUsers());
 
 		$nextStorage = $this->service->addStorage($storage);
 		$this->assertEquals($id + 1, $nextStorage->getId());
 	}
 
-	public function testUpdateStorage() {
+	public function testUpdateStorage(): void {
 		$storage = $this->makeStorageConfig([
 			'mountPoint' => 'mountpoint',
 			'backendIdentifier' => 'identifier:\OCA\Files_External\Lib\Backend\SMB',
@@ -132,7 +113,7 @@ class UserStoragesServiceTest extends StoragesServiceTest {
 		$backendOptions['password'] = 'anotherPassword';
 		$newStorage->setBackendOptions($backendOptions);
 
-		self::$hookCalls = [];
+		$this->dispatchedEvents = [];
 
 		$newStorage = $this->service->updateStorage($newStorage);
 
@@ -142,57 +123,39 @@ class UserStoragesServiceTest extends StoragesServiceTest {
 		$this->assertEmpty($newStorage->getApplicableGroups());
 		$this->assertEquals(0, $newStorage->getStatus());
 
-		// no hook calls
-		$this->assertEmpty(self::$hookCalls);
+		$this->assertEmpty($this->dispatchedEvents);
 	}
 
-	/**
-	 * @dataProvider deleteStorageDataProvider
-	 */
-	public function testDeleteStorage($backendOptions, $rustyStorageId) {
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'deleteStorageDataProvider')]
+	public function testDeleteStorage($backendOptions, $rustyStorageId): void {
 		parent::testDeleteStorage($backendOptions, $rustyStorageId);
 
-		// hook called once for user (first one was during test creation)
-		$this->assertHookCall(
-			self::$hookCalls[1],
-			Filesystem::signal_delete_mount,
-			'/mountpoint',
-			\OCA\Files_External\MountConfig::MOUNT_TYPE_USER,
-			$this->userId
-		);
+		$this->assertDispatchedEvents([
+			StorageCreatedEvent::class,
+			InvalidateMountCacheEvent::class,
+			StorageDeletedEvent::class,
+			InvalidateMountCacheEvent::class,
+		]);
+		$this->assertEquals('/mountpoint', $this->dispatchedEvents[2]->getOldConfig()->getMountPoint());
 	}
 
-	public function testHooksRenameMountPoint() {
+	public function testEventsRenameMountPoint(): void {
 		$storage = $this->makeTestStorageData();
 		$storage = $this->service->addStorage($storage);
 
 		$storage->setMountPoint('renamedMountpoint');
 
-		// reset calls
-		self::$hookCalls = [];
+		$this->dispatchedEvents = [];
 
 		$this->service->updateStorage($storage);
 
-		// hook called twice
-		$this->assertHookCall(
-			self::$hookCalls[0],
-			Filesystem::signal_delete_mount,
-			'/mountpoint',
-			\OCA\Files_External\MountConfig::MOUNT_TYPE_USER,
-			$this->userId
-		);
-		$this->assertHookCall(
-			self::$hookCalls[1],
-			Filesystem::signal_create_mount,
-			'/renamedMountpoint',
-			\OCA\Files_External\MountConfig::MOUNT_TYPE_USER,
-			$this->userId
-		);
+		$this->assertDispatchedEvents([StorageDeletedEvent::class, StorageCreatedEvent::class, InvalidateMountCacheEvent::class]);
+		$this->assertEquals('/mountpoint', $this->dispatchedEvents[0]->getOldConfig()->getMountPoint());
+		$this->assertEquals('/renamedMountpoint', $this->dispatchedEvents[1]->getNewConfig()->getMountPoint());
 	}
 
-
-	public function testGetAdminStorage() {
-		$this->expectException(\OCA\Files_External\NotFoundException::class);
+	public function testGetAdminStorage(): void {
+		$this->expectException(NotFoundException::class);
 
 		$backend = $this->backendService->getBackend('identifier:\OCA\Files_External\Lib\Backend\SMB');
 		$authMechanism = $this->backendService->getAuthMechanism('identifier:\Auth\Mechanism');
@@ -209,5 +172,25 @@ class UserStoragesServiceTest extends StoragesServiceTest {
 		$this->assertInstanceOf('\OCA\Files_External\Lib\StorageConfig', $this->globalStoragesService->getStorage($newStorage->getId()));
 
 		$this->service->getStorage($newStorage->getId());
+	}
+
+	public function testAuditEventsPersonalScope(): void {
+		$auditEvents = [];
+		$this->eventDispatcher->method('dispatchTyped')
+			->willReturnCallback(function (object $event) use (&$auditEvents): void {
+				if ($event instanceof CriticalActionPerformedEvent) {
+					$auditEvents[] = $event;
+				}
+			});
+
+		$storage = $this->service->addStorage($this->makeTestStorageData());
+		$this->service->removeStorage($storage->getId());
+
+		$this->assertCount(2, $auditEvents);
+		$this->assertSame('files_external.storage.created', $auditEvents[0]->getOperation());
+		$this->assertSame($this->userId, $auditEvents[0]->getParameters()['applicableUsers']);
+		$this->assertSame('personal', $auditEvents[0]->getParameters()['scope']);
+		$this->assertSame('files_external.storage.deleted', $auditEvents[1]->getOperation());
+		$this->assertSame('personal', $auditEvents[1]->getParameters()['scope']);
 	}
 }

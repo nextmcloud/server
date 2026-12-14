@@ -1,273 +1,336 @@
 <?php
+
+declare(strict_types=1);
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- * @copyright Copyright (C) 2012 entreCables S.L. All rights reserved.
- * @copyright Copyright (C) 2012 entreCables S.L. All rights reserved.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Felix Moeller <mail@felixmoeller.de>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author scambra <sergio@entrecables.com>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- * @author Vincent Petry <vincent@nextcloud.com>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-FileCopyrightText: 2012 entreCables S.L. All rights reserved
+ * SPDX-FileContributor: Sergio Cambra
+ * SPDX-License-Identifier: AGPL-3.0-only AND BSD-3-Clause
  */
+
 namespace OCA\DAV\Connector\Sabre;
 
-use OCA\DAV\Upload\FutureFile;
+use Exception;
+use OC\Files\View;
 use OCA\DAV\Upload\UploadFolder;
+use OCP\Files\InvalidPathException;
 use OCP\Files\StorageNotAvailableException;
+use OCP\Util;
+use RuntimeException;
+use Sabre\DAV\Exception\Forbidden;
 use Sabre\DAV\Exception\InsufficientStorage;
+use Sabre\DAV\Exception\NotFound;
 use Sabre\DAV\Exception\ServiceUnavailable;
+use Sabre\DAV\IFile;
 use Sabre\DAV\INode;
+use Sabre\DAV\ServerPlugin;
+use Sabre\HTTP\RequestInterface;
+use Sabre\HTTP\ResponseInterface;
 
 /**
- * This plugin check user quota and deny creating files when they exceeds the quota.
+ * This plugin enforces user storage quotas by preventing file operations that would
+ * exceed the user’s allotted quota.
  *
- * @author Sergio Cambra
- * @copyright Copyright (C) 2012 entreCables S.L. All rights reserved.
- * @license http://code.google.com/p/sabredav/wiki/License Modified BSD License
+ * @property-read View $view The Nextcloud file view for quota operations.
  */
-class QuotaPlugin extends \Sabre\DAV\ServerPlugin {
-	/** @var \OC\Files\View */
-	private $view;
+final class QuotaPlugin extends ServerPlugin {
+	private ?\Sabre\DAV\Server $server = null;
 
-	/**
-	 * Reference to main server object
-	 *
-	 * @var \Sabre\DAV\Server
-	 */
-	private $server;
-
-	/**
-	 * @param \OC\Files\View $view
-	 */
-	public function __construct($view) {
-		$this->view = $view;
+	public function __construct(
+		private readonly View $view,
+	) {
 	}
 
 	/**
-	 * This initializes the plugin.
+	 * Initializes the quota plugin and subscribes to relevant Sabre\DAV server events.
 	 *
-	 * This function is called by \Sabre\DAV\Server, after
-	 * addPlugin is called.
-	 *
-	 * This method should set up the requires event subscriptions.
-	 *
-	 * @param \Sabre\DAV\Server $server
-	 * @return void
+	 * @link https://sabre.io/dav/writing-plugins/#events
 	 */
-	public function initialize(\Sabre\DAV\Server $server) {
+	#[\Override]
+	public function initialize(\Sabre\DAV\Server $server): void {
 		$this->server = $server;
 
-		$server->on('beforeWriteContent', [$this, 'beforeWriteContent'], 10);
-		$server->on('beforeCreateFile', [$this, 'beforeCreateFile'], 10);
-		$server->on('beforeMove', [$this, 'beforeMove'], 10);
-		$server->on('beforeCopy', [$this, 'beforeCopy'], 10);
+		// Register event handlers for quota checks on various file operations
+		$server->on('beforeWriteContent', $this->beforeWriteContent(...), 10);
+		$server->on('beforeCreateFile', $this->beforeCreateFile(...), 10);
+		$server->on('method:MKCOL', $this->onCreateCollection(...), 30);
+		$server->on('beforeMove', $this->beforeMove(...), 10);
+		$server->on('beforeCopy', $this->beforeCopy(...), 10);
+	}
+
+	private function getServer(): \Sabre\DAV\Server {
+		if (!$this->server instanceof \Sabre\DAV\Server) {
+			throw new RuntimeException('DAV Server not initialized');
+		}
+
+		return $this->server;
 	}
 
 	/**
-	 * Check quota before creating file
+	 * Checks quota before creating a new file.
+	 * For chunked uploads (with 'Destination' and 'OC-Total-Length'), checks quota for the destination folder.
+	 * Otherwise, checks quota for the parent node plus the new filename.
 	 *
-	 * @param string $uri target file URI
-	 * @param resource $data data
-	 * @param INode $parent Sabre Node
-	 * @param bool $modified modified
+	 * @param string $uri Target file URI (unused).
+	 * @param resource $data The data to write (unused).
+	 * @param INode $parent Parent Sabre node.
+	 * @param bool $modified Whether the node is modified (unused).
+	 * @return bool True if quota is sufficient, otherwise throws InsufficientStorage.
+	 * @throws Forbidden
+	 * @throws InsufficientStorage
+	 * @throws Exception
 	 */
-	public function beforeCreateFile($uri, $data, INode $parent, $modified) {
-		$request = $this->server->httpRequest;
-		if ($parent instanceof UploadFolder && $request->getHeader('Destination')) {
-			// If chunked upload and Total-Length header is set, use that
-			// value for quota check. This allows us to also check quota while
-			// uploading chunks and not only when the file is assembled.
-			$length = $request->getHeader('OC-Total-Length');
-			$destinationPath = $this->server->calculateUri($request->getHeader('Destination'));
+	public function beforeCreateFile(string $uri, $data, INode $parent, bool $modified): bool {
+		$request = $this->getServer()->httpRequest;
+
+		// Check quota during chunked uploads
+		$destinationUri = $request->getHeader('Destination');
+		if ($parent instanceof UploadFolder && $destinationUri !== null) {
+			$destinationPath = $this->getServer()->calculateUri($destinationUri);
 			$quotaPath = $this->getPathForDestination($destinationPath);
-			if ($quotaPath && is_numeric($length)) {
-				return $this->checkQuota($quotaPath, (int)$length);
-			}
+
+			return $this->checkQuota($quotaPath, $this->getLength());
 		}
 
 		if (!$parent instanceof Node) {
-			return;
+			// No quota check for non-Node parents
+			return true;
 		}
 
-		return $this->checkQuota($parent->getPath() . '/' . basename($uri));
+		$filePath = $parent->getPath() . '/' . basename($uri);
+		return $this->checkQuota($filePath, $this->getLength());
 	}
 
 	/**
-	 * Check quota before writing content
+	 * Checks quota before creating a new collection (directory) via MKCOL.
+	 * Assumes a fixed size (4096 bytes) for quota check as MKCOL lacks a Content-Length header.
 	 *
-	 * @param string $uri target file URI
-	 * @param INode $node Sabre Node
-	 * @param resource $data data
-	 * @param bool $modified modified
+	 * @param RequestInterface $request The HTTP request for the MKCOL operation.
+	 * @param ResponseInterface $response The HTTP response object.
+	 * @return bool True if there is enough quota, otherwise throws InsufficientStorage or \Sabre\DAV\Exception\Forbidden (?).
+	 * @throws InsufficientStorage
+	 * @throws InvalidPathException
+	 * @throws ServiceUnavailable
+	 * @throws NotFound
+	 * @throws Forbidden
 	 */
-	public function beforeWriteContent($uri, INode $node, $data, $modified) {
-		if (!$node instanceof Node) {
-			return;
+	public function onCreateCollection(RequestInterface $request, ResponseInterface $response): bool {
+		$destinationPath = $this->getServer()->calculateUri($request->getUrl());
+		try {
+			$collectionPath = $this->getPathForDestination($destinationPath);
+		} catch (Exception) {
+			// The parent might not be a node, so we can't check any quotas.
+			return true;
 		}
 
-		return $this->checkQuota($node->getPath());
+		// Default directory size for quota check since MKCOL doesn't specify one
+		return $this->checkQuota($collectionPath, 4096, true);
 	}
 
 	/**
-	 * Check if we're moving a FutureFile in which case we need to check
-	 * the quota on the target destination.
+	 * Checks quota before writing content to a node.
+	 *
+	 * @param string $uri Target file URI (unused).
+	 * @param INode $node Sabre node to which content will be written.
+	 * @param resource $data Content data (unused).
+	 * @param bool $modified Whether the node is modified (unused).
+	 * @return bool True if there is enough quota, otherwise throws InsufficientStorage.
+	 * @throws InsufficientStorage
+	 * @throws InvalidPathException
+	 * @throws ServiceUnavailable
+	 */
+	public function beforeWriteContent(string $uri, INode $node, $data, bool $modified): bool {
+		if (!$node instanceof Node) {
+			// No quota check for non-Node objects
+			return true;
+		}
+
+		return $this->checkQuota($node->getPath(), (float)$this->getLength() - (float)$node->getSize());
+	}
+
+	/**
+	 * Checks quota before moving a FutureFile node to a new destination.
+	 *
+	 * @param string $sourcePath Path to the source node.
+	 * @param string $destinationPath Path where the node will be moved to.
+	 * @return bool True if there is enough quota, otherwise throws InsufficientStorage.
+	 * @throws InsufficientStorage
+	 * @throws InvalidPathException
+	 * @throws NotFound
+	 * @throws ServiceUnavailable
 	 */
 	public function beforeMove(string $sourcePath, string $destinationPath): bool {
-		$sourceNode = $this->server->tree->getNodeForPath($sourcePath);
-		if (!$sourceNode instanceof FutureFile) {
+		$sourceNode = $this->getServer()->tree->getNodeForPath($sourcePath);
+		if (!$sourceNode instanceof IFile) {
 			return true;
 		}
 
 		try {
-			// The final path is not known yet, we check the quota on the parent
-			$path = $this->getPathForDestination($destinationPath);
-		} catch (\Exception $e) {
+			$quotaPath = $this->getPathForDestination($destinationPath);
+		} catch (Exception) {
+			// The destination might not be a node, so we can't check any quotas.
 			return true;
 		}
 
-		return $this->checkQuota($path, $sourceNode->getSize());
+		if ($this->getServer()->tree->nodeExists($destinationPath)) {
+			$targetNode = $this->getServer()->tree->getNodeForPath($destinationPath);
+			if ($targetNode instanceof IFile) {
+				return $this->checkQuota($quotaPath, $sourceNode->getSize() - $targetNode->getSize());
+			}
+		}
+
+		return $this->checkQuota($quotaPath, $sourceNode->getSize());
 	}
 
 	/**
-	 * Check quota on the target destination before a copy.
+	 * Checks quota before allowing a file copy operation.
+	 *
+	 * @param string $sourcePath Path to the source node.
+	 * @param string $destinationPath Path where the node will be copied to.
+	 * @return bool True if there is enough quota, otherwise throws InsufficientStorage.
+	 * @throws InsufficientStorage
+	 * @throws InvalidPathException
+	 * @throws NotFound
+	 * @throws ServiceUnavailable
 	 */
 	public function beforeCopy(string $sourcePath, string $destinationPath): bool {
-		$sourceNode = $this->server->tree->getNodeForPath($sourcePath);
+		$sourceNode = $this->getServer()->tree->getNodeForPath($sourcePath);
 		if (!$sourceNode instanceof Node) {
 			return true;
 		}
 
 		try {
-			$path = $this->getPathForDestination($destinationPath);
-		} catch (\Exception $e) {
+			$quotaPath = $this->getPathForDestination($destinationPath);
+		} catch (Exception) {
+			// The destination might not be a node, so we can't check any quotas.
 			return true;
 		}
 
-		return $this->checkQuota($path, $sourceNode->getSize());
+		if ($this->getServer()->tree->nodeExists($destinationPath)) {
+			$targetNode = $this->getServer()->tree->getNodeForPath($destinationPath);
+			if ($targetNode instanceof IFile) {
+				return $this->checkQuota($quotaPath, (float)$sourceNode->getSize() - (float)$targetNode->getSize());
+			}
+		}
+
+		return $this->checkQuota($quotaPath, $sourceNode->getSize());
 	}
 
+	/**
+	 * Resolves the path for quota checking, given a destination path.
+	 *
+	 * If the destination node exists, returns its internal path.
+	 * If it does not exist, returns the internal path of its parent node.
+	 * Throws an exception if the relevant node is not a valid Node instance.
+	 *
+	 * @param string $destinationPath Destination path within the virtual file tree.
+	 * @return string Internal path to use for quota checking.
+	 * @throws NotFound
+	 */
 	private function getPathForDestination(string $destinationPath): string {
-		// get target node for proper path conversion
-		if ($this->server->tree->nodeExists($destinationPath)) {
-			$destinationNode = $this->server->tree->getNodeForPath($destinationPath);
+		// If the node exists, return its actual path
+		if ($this->getServer()->tree->nodeExists($destinationPath)) {
+			$destinationNode = $this->getServer()->tree->getNodeForPath($destinationPath);
 			if (!$destinationNode instanceof Node) {
-				throw new \Exception('Invalid destination node');
+				throw new RuntimeException("Destination node at '" . $destinationPath . "' is not a valid Node instance.");
 			}
+
 			return $destinationNode->getPath();
 		}
 
+		// Otherwise, use the parent directory's path
 		$parent = dirname($destinationPath);
-		if ($parent === '.') {
-			$parent = '';
-		}
+		$parent = ($parent === '.') ? '' : $parent;
 
-		$parentNode = $this->server->tree->getNodeForPath($parent);
+		$parentNode = $this->getServer()->tree->getNodeForPath($parent);
 		if (!$parentNode instanceof Node) {
-			throw new \Exception('Invalid destination node');
+			throw new RuntimeException("Parent node at '" . $parent . "' is not a valid Node instance.");
 		}
 
 		return $parentNode->getPath();
 	}
 
-
 	/**
-	 * This method is called before any HTTP method and validates there is enough free space to store the file
+	 * Validates there is enough free space to store the file at the given path.
 	 *
-	 * @param string $path relative to the users home
-	 * @param int|float|null $length
+	 * Called before relevant HTTP DAV events (when there is an associated View).
+	 *
+	 * @see initialize() for specific events we're registered for.
+	 *
+	 * @internal
+	 * @param string $path Path relative to the user's home.
+	 * @param int|float $addedSize Added size to check for.
+	 * @param bool $isDir Whether the target is a directory.
+	 * @return bool True if there is enough space, otherwise throws.
 	 * @throws InsufficientStorage
-	 * @return bool
+	 * @throws ServiceUnavailable
+	 * @throws InvalidPathException
 	 */
-	public function checkQuota(string $path, $length = null) {
-		if ($length === null) {
-			$length = $this->getLength();
+	public function checkQuota(string $path, int|float $addedSize, bool $isDir = false): bool {
+		if ($addedSize <= 0) {
+			return true;
 		}
 
-		if ($length) {
-			[$parentPath, $newName] = \Sabre\Uri\split($path);
-			if (is_null($parentPath)) {
-				$parentPath = '';
-			}
-			$req = $this->server->httpRequest;
+		$normalizedPath = str_replace('//', '/', $path);
+		$freeSpace = $this->getFreeSpace($normalizedPath);
 
-			// If LEGACY chunked upload
-			if ($req->getHeader('OC-Chunked')) {
-				$info = \OC_FileChunking::decodeName($newName);
-				$chunkHandler = $this->getFileChunking($info);
-				// subtract the already uploaded size to see whether
-				// there is still enough space for the remaining chunks
-				$length -= $chunkHandler->getCurrentSize();
-				// use target file name for free space check in case of shared files
-				$path = rtrim($parentPath, '/') . '/' . $info['name'];
-			}
+		// Explicitly handle unknown/invalid free space
+		if ($freeSpace === false || $freeSpace < 0) {
+			// You might log here; currently allows the operation
+			return true;
+		}
 
-			// Strip any duplicate slashes
-			$path = str_replace('//', '/', $path);
-
-			$freeSpace = $this->getFreeSpace($path);
-			if ($freeSpace >= 0 && $length > $freeSpace) {
-				// If LEGACY chunked upload, clean up
-				if (isset($chunkHandler)) {
-					$chunkHandler->cleanup();
-				}
-				throw new InsufficientStorage("Insufficient space in $path, $length required, $freeSpace available");
-			}
+		if ($addedSize > $freeSpace) {
+			$msg = $isDir
+				? "Insufficient space in $normalizedPath. Cannot create directory"
+				: "Insufficient space in $normalizedPath";
+			throw new InsufficientStorage($msg);
 		}
 
 		return true;
 	}
 
-	public function getFileChunking($info) {
-		// FIXME: need a factory for better mocking support
-		return new \OC_FileChunking($info);
-	}
+	/**
+	 * Returns the largest valid content length found in any of the following HTTP headers:
+	 * - OC-Total-Length
+	 * - X-Expected-Entity-Length
+	 * - Content-Length
+	 *
+	 * Only numeric values are considered. If none of the headers contain a valid numeric value,
+	 * returns zero.
+	 *
+	 * @internal
+	 */
+	public function getLength(): int|float {
+		$request = $this->getServer()->httpRequest;
 
-	public function getLength() {
-		$req = $this->server->httpRequest;
-		$length = $req->getHeader('X-Expected-Entity-Length');
-		if (!is_numeric($length)) {
-			$length = $req->getHeader('Content-Length');
-			$length = is_numeric($length) ? $length : null;
-		}
-
-		$ocLength = $req->getHeader('OC-Total-Length');
-		if (is_numeric($length) && is_numeric($ocLength)) {
-			return max($length, $ocLength);
+		$length = 0;
+		foreach (['OC-Total-Length', 'X-Expected-Entity-Length', 'Content-Length'] as $header) {
+			$value = $request->getHeader($header);
+			if (is_numeric($value)) {
+				$length = max($length, Util::numericToNumber($value));
+			}
 		}
 
 		return $length;
 	}
 
 	/**
-	 * @param string $uri
-	 * @return mixed
-	 * @throws ServiceUnavailable
+	 * Returns the available free space for the given URI.
+	 *
+	 * TODO: `false` can probably be dropped here, if not now when free_space is cleaned up.
+	 *
+	 * @param string $uri The resource URI whose free space is being queried.
+	 * @return int|float|false The amount of free space in bytes,
+	 * @throws ServiceUnavailable If the underlying storage is not available.
+	 * @throws InvalidPathException
 	 */
-	public function getFreeSpace($uri) {
+	private function getFreeSpace(string $uri): int|float|false {
 		try {
-			$freeSpace = $this->view->free_space(ltrim($uri, '/'));
-			return $freeSpace;
-		} catch (StorageNotAvailableException $e) {
-			throw new ServiceUnavailable($e->getMessage());
+			return $this->view->free_space(ltrim($uri, '/'));
+		} catch (StorageNotAvailableException $storageNotAvailableException) {
+			throw new ServiceUnavailable($storageNotAvailableException->getMessage(), $storageNotAvailableException->getCode(), $storageNotAvailableException);
 		}
 	}
 }

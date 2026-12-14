@@ -3,55 +3,29 @@
 declare(strict_types=1);
 
 /**
- * @copyright 2019 Christoph Wurst <christoph@winzerhof-wurst.at>
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2019 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\Authentication\Token;
 
 use OC\Authentication\Events\RemoteWipeFinished;
+use OC\Authentication\Events\RemoteWipeMarked;
 use OC\Authentication\Events\RemoteWipeStarted;
 use OCP\Authentication\Exceptions\InvalidTokenException;
 use OCP\Authentication\Exceptions\WipeTokenException;
 use OCP\EventDispatcher\IEventDispatcher;
 use OCP\IUser;
+use OCP\Log\Audit\CriticalActionPerformedEvent;
 use Psr\Log\LoggerInterface;
 use function array_filter;
 
 class RemoteWipe {
-	/** @var IProvider */
-	private $tokenProvider;
-
-	/** @var IEventDispatcher */
-	private $eventDispatcher;
-
-	/** @var LoggerInterface */
-	private $logger;
-
-	public function __construct(IProvider $tokenProvider,
-		IEventDispatcher $eventDispatcher,
-		LoggerInterface $logger) {
-		$this->tokenProvider = $tokenProvider;
-		$this->eventDispatcher = $eventDispatcher;
-		$this->logger = $logger;
+	public function __construct(
+		private IProvider $tokenProvider,
+		private IEventDispatcher $eventDispatcher,
+		private LoggerInterface $logger,
+	) {
 	}
 
 	/**
@@ -69,6 +43,8 @@ class RemoteWipe {
 		$token->wipe();
 		$this->tokenProvider->updateToken($token);
 
+		$this->eventDispatcher->dispatchTyped(new RemoteWipeMarked($token));
+
 		return true;
 	}
 
@@ -78,7 +54,7 @@ class RemoteWipe {
 	 * @return bool true if any tokens have been marked for remote wipe
 	 */
 	public function markAllTokensForWipe(IUser $user): bool {
-		$tokens = $this->tokenProvider->getTokenByUser($user->getUID());
+		$tokens = iterator_to_array($this->tokenProvider->getAllTokensByUser($user->getUID()), false);
 
 		/** @var IWipeableToken[] $wipeable */
 		$wipeable = array_filter($tokens, function (IToken $token) {
@@ -92,6 +68,12 @@ class RemoteWipe {
 		foreach ($wipeable as $token) {
 			$token->wipe();
 			$this->tokenProvider->updateToken($token);
+
+			try {
+				$this->eventDispatcher->dispatchTyped(new RemoteWipeMarked($token));
+			} catch (\Throwable $e) {
+				$this->logger->error('Error while marking device for remote wipe', ['exception' => $e]);
+			}
 		}
 
 		return true;
@@ -117,7 +99,7 @@ class RemoteWipe {
 
 		$dbToken = $e->getToken();
 
-		$this->logger->info("user " . $dbToken->getUID() . " started a remote wipe");
+		$this->logger->info('user ' . $dbToken->getUID() . ' started a remote wipe');
 
 		$this->eventDispatcher->dispatch(RemoteWipeStarted::class, new RemoteWipeStarted($dbToken));
 
@@ -145,8 +127,14 @@ class RemoteWipe {
 
 		$this->tokenProvider->invalidateToken($token);
 
-		$this->logger->info("user " . $dbToken->getUID() . " finished a remote wipe");
+		$this->logger->info('user ' . $dbToken->getUID() . ' finished a remote wipe');
 		$this->eventDispatcher->dispatch(RemoteWipeFinished::class, new RemoteWipeFinished($dbToken));
+		$this->eventDispatcher->dispatchTyped(new CriticalActionPerformedEvent(
+			'Remote wipe of app password with ID "%s" of user "%s" was finished',
+			['tokenId' => $dbToken->getId(), 'userId' => $dbToken->getUID()],
+			false,
+			'auth.remote_wipe.finished',
+		));
 
 		return true;
 	}

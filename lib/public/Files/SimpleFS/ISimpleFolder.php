@@ -1,26 +1,10 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016 Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @author Robin Appelman <robin@icewind.nl>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2016 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OCP\Files\SimpleFS;
 
 use OCP\Files\NotFoundException;
@@ -39,6 +23,14 @@ interface ISimpleFolder {
 	 * @since 11.0.0
 	 */
 	public function getDirectoryListing(): array;
+
+	/**
+	 * Get all the folders in a folder
+	 *
+	 * @return ISimpleFolder[]
+	 * @since 36.0.0
+	 */
+	public function getFolderListing(): array;
 
 	/**
 	 * Check if a file with $name exists
@@ -97,4 +89,13 @@ interface ISimpleFolder {
 	 * @since 25.0.0
 	 */
 	public function newFolder(string $path): ISimpleFolder;
+
+	/**
+	 * Get or create new folder if the folder does not already exist.
+	 *
+	 * @param string $path relative path of the file or folder
+	 * @throw NotPermittedException
+	 * @since 35.0.0
+	 */
+	public function getOrCreateFolder(string $path, int $maxRetries = 5): ISimpleFolder;
 }

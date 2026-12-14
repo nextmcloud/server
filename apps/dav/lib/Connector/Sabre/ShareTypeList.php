@@ -1,25 +1,11 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Vincent Petry <vincent@nextcloud.com>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\DAV\Connector\Sabre;
 
 use Sabre\Xml\Element;
@@ -35,23 +21,20 @@ class ShareTypeList implements Element {
 	public const NS_OWNCLOUD = 'http://owncloud.org/ns';
 
 	/**
-	 * Share types
-	 *
-	 * @var int[]
+	 * @param list<int> $shareTypes
 	 */
-	private $shareTypes;
-
-	/**
-	 * @param int[] $shareTypes
-	 */
-	public function __construct($shareTypes) {
-		$this->shareTypes = $shareTypes;
+	public function __construct(
+		/**
+		 * Share types
+		 */
+		private $shareTypes,
+	) {
 	}
 
 	/**
 	 * Returns the share types
 	 *
-	 * @return int[]
+	 * @return list<int>
 	 */
 	public function getShareTypes() {
 		return $this->shareTypes;
@@ -63,6 +46,7 @@ class ShareTypeList implements Element {
 	 * @param Reader $reader
 	 * @return mixed
 	 */
+	#[\Override]
 	public static function xmlDeserialize(Reader $reader) {
 		$shareTypes = [];
 
@@ -84,6 +68,7 @@ class ShareTypeList implements Element {
 	 * @param Writer $writer
 	 * @return void
 	 */
+	#[\Override]
 	public function xmlSerialize(Writer $writer) {
 		foreach ($this->shareTypes as $shareType) {
 			$writer->writeElement('{' . self::NS_OWNCLOUD . '}share-type', $shareType);

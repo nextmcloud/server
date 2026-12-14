@@ -3,29 +3,10 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2023 Joas Schilling <coding@schilljs.com>
- * @copyright Copyright (c) 2017 Lukas Reschke <lukas@statuscode.ch>
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Lukas Reschke <lukas@statuscode.ch>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2017 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\AppFramework\Middleware\Security;
 
 use OC\AppFramework\Utility\ControllerMethodReflector;
@@ -64,7 +45,8 @@ class BruteForceMiddleware extends Middleware {
 	/**
 	 * {@inheritDoc}
 	 */
-	public function beforeController($controller, $methodName) {
+	#[\Override]
+	public function beforeController(Controller $controller, string $methodName): void {
 		parent::beforeController($controller, $methodName);
 
 		if ($this->reflector->hasAnnotation('BruteForceProtection')) {
@@ -90,13 +72,19 @@ class BruteForceMiddleware extends Middleware {
 	/**
 	 * {@inheritDoc}
 	 */
-	public function afterController($controller, $methodName, Response $response) {
+	#[\Override]
+	public function afterController(Controller $controller, string $methodName, Response $response) {
 		if ($response->isThrottled()) {
 			try {
 				if ($this->reflector->hasAnnotation('BruteForceProtection')) {
 					$action = $this->reflector->getAnnotationParameter('BruteForceProtection', 'action');
 					$ip = $this->request->getRemoteAddress();
-					$this->throttler->registerAttempt($action, $ip, $response->getThrottleMetadata());
+					$metaData = $response->getThrottleMetadata();
+					if (isset($metaData[IThrottler::UNIQUE_ATTEMPT_IDENTIFIER])) {
+						$this->throttler->registerUniqueAttempt($action, $ip, $metaData[IThrottler::UNIQUE_ATTEMPT_IDENTIFIER], $metaData);
+					} else {
+						$this->throttler->registerAttempt($action, $ip, $metaData);
+					}
 					$this->delaySlept += $this->throttler->sleepDelayOrThrowOnMax($ip, $action);
 				} else {
 					$reflectionMethod = new ReflectionMethod($controller, $methodName);
@@ -112,7 +100,11 @@ class BruteForceMiddleware extends Middleware {
 							$action = $protection->getAction();
 
 							if (!isset($metaData['action']) || $metaData['action'] === $action) {
-								$this->throttler->registerAttempt($action, $ip, $metaData);
+								if (isset($metaData[IThrottler::UNIQUE_ATTEMPT_IDENTIFIER])) {
+									$this->throttler->registerUniqueAttempt($action, $ip, $metaData[IThrottler::UNIQUE_ATTEMPT_IDENTIFIER], $metaData);
+								} else {
+									$this->throttler->registerAttempt($action, $ip, $metaData);
+								}
 								$this->delaySlept += $this->throttler->sleepDelayOrThrowOnMax($ip, $action);
 							}
 						}
@@ -143,7 +135,8 @@ class BruteForceMiddleware extends Middleware {
 	 * @throws \Exception
 	 * @return Response
 	 */
-	public function afterException($controller, $methodName, \Exception $exception): Response {
+	#[\Override]
+	public function afterException(Controller $controller, string $methodName, \Exception $exception): Response {
 		if ($exception instanceof MaxDelayReached) {
 			if ($controller instanceof OCSController) {
 				throw new OCSException($exception->getMessage(), Http::STATUS_TOO_MANY_REQUESTS);

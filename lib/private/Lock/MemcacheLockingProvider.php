@@ -1,30 +1,12 @@
 <?php
 
 declare(strict_types=1);
-
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Jaakko Salo <jaakkos@gmail.com>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC\Lock;
 
 use OCP\AppFramework\Utility\ITimeFactory;
@@ -44,7 +26,7 @@ class MemcacheLockingProvider extends AbstractLockingProvider {
 		parent::__construct($ttl);
 	}
 
-	private function setTTL(string $path, int $ttl = null, ?int $compare = null): void {
+	private function setTTL(string $path, ?int $ttl = null, mixed $compare = null): void {
 		if (is_null($ttl)) {
 			$ttl = $this->ttl;
 		}
@@ -66,6 +48,7 @@ class MemcacheLockingProvider extends AbstractLockingProvider {
 		}
 	}
 
+	#[\Override]
 	public function isLocked(string $path, int $type): bool {
 		$lockValue = $this->memcache->get($path);
 		if ($type === self::LOCK_SHARED) {
@@ -77,12 +60,13 @@ class MemcacheLockingProvider extends AbstractLockingProvider {
 		}
 	}
 
+	#[\Override]
 	public function acquireLock(string $path, int $type, ?string $readablePath = null): void {
 		if ($type === self::LOCK_SHARED) {
 			// save the old TTL to for `restoreTTL`
 			$this->oldTTLs[$path] = [
-				"ttl" => $this->getTTL($path),
-				"time" => $this->timeFactory->getTime()
+				'ttl' => $this->getTTL($path),
+				'time' => $this->timeFactory->getTime()
 			];
 			if (!$this->memcache->inc($path)) {
 				throw new LockedException($path, null, $this->getExistingLockForException($path), $readablePath);
@@ -100,6 +84,7 @@ class MemcacheLockingProvider extends AbstractLockingProvider {
 		$this->markAcquire($path, $type);
 	}
 
+	#[\Override]
 	public function releaseLock(string $path, int $type): void {
 		if ($type === self::LOCK_SHARED) {
 			$ownSharedLockCount = $this->getOwnSharedLockCount($path);
@@ -133,6 +118,7 @@ class MemcacheLockingProvider extends AbstractLockingProvider {
 		$this->markRelease($path, $type);
 	}
 
+	#[\Override]
 	public function changeLock(string $path, int $targetType): void {
 		if ($targetType === self::LOCK_SHARED) {
 			if (!$this->memcache->cas($path, 'exclusive', 1)) {

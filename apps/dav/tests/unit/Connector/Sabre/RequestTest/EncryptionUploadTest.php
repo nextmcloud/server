@@ -1,50 +1,55 @@
 <?php
+
+declare(strict_types=1);
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Bjoern Schiessle <bjoern@schiessle.org>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\DAV\Tests\unit\Connector\Sabre\RequestTest;
 
 use OC\Files\View;
+use OCA\Encryption\Listeners\UserEventsListener;
+use OCP\EventDispatcher\IEventDispatcher;
+use OCP\IAppConfig;
+use OCP\Server;
+use OCP\User\Events\UserLoggedInEvent;
 use Test\Traits\EncryptionTrait;
 
 /**
  * Class EncryptionUploadTest
  *
- * @group DB
  *
  * @package OCA\DAV\Tests\Unit\Connector\Sabre\RequestTest
  */
+#[\PHPUnit\Framework\Attributes\Group(name: 'DB')]
 class EncryptionUploadTest extends UploadTest {
 	use EncryptionTrait;
 
-	protected function setupUser($name, $password) {
-		$this->createUser($name, $password);
-		$tmpFolder = \OC::$server->getTempManager()->getTemporaryFolder();
-		$this->registerMount($name, '\OC\Files\Storage\Local', '/' . $name, ['datadir' => $tmpFolder]);
-		// we use per-user keys
-		\OC::$server->getConfig()->setAppValue('encryption', 'useMasterKey', '0');
-		$this->setupForUser($name, $password);
+	/** @var callable */
+	private $loginListener;
+
+	protected function setUp(): void {
+		parent::setUp();
+
+		// Restore the user's keys on DAV login, as the encryption app does in production
+		$this->loginListener = [$this->encryptionApp->getContainer()->get(UserEventsListener::class), 'handle'];
+		Server::get(IEventDispatcher::class)->addListener(UserLoggedInEvent::class, $this->loginListener);
+	}
+
+	protected function tearDown(): void {
+		Server::get(IEventDispatcher::class)->removeListener(UserLoggedInEvent::class, $this->loginListener);
+		parent::tearDown();
+	}
+
+	protected function setupUser($name, $password): View {
+		Server::get(IAppConfig::class)->setValueBool('encryption', 'useMasterKey', false);
+		return parent::setupUser($name, $password);
+	}
+
+	protected function loginUser(string $name, string $password): void {
 		$this->loginWithEncryption($name);
-		return new View('/' . $name . '/files');
+		$this->setupForUser($name, $password);
 	}
 }

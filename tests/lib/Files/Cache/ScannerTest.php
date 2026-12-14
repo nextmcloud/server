@@ -1,9 +1,9 @@
 <?php
+
 /**
- * Copyright (c) 2012 Robin Appelman <icewind@owncloud.com>
- * This file is licensed under the Affero General Public License version 3 or
- * later.
- * See the COPYING-README file.
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace Test\Files\Cache;
@@ -15,20 +15,23 @@ use OC\Files\Cache\Scanner;
 use OC\Files\Storage\Storage;
 use OC\Files\Storage\Temporary;
 use OCP\Files\Cache\IScanner;
+use OCP\IDBConnection;
+use OCP\Server;
 use Test\TestCase;
 
 /**
  * Class ScannerTest
  *
- * @group DB
  *
  * @package Test\Files\Cache
  */
+#[\PHPUnit\Framework\Attributes\Group('DB')]
 class ScannerTest extends TestCase {
 	private Storage $storage;
 	private Scanner $scanner;
 	private Cache $cache;
 
+	#[\Override]
 	protected function setUp(): void {
 		parent::setUp();
 
@@ -37,13 +40,14 @@ class ScannerTest extends TestCase {
 		$this->cache = new Cache($this->storage);
 	}
 
+	#[\Override]
 	protected function tearDown(): void {
 		$this->cache->clear();
 
 		parent::tearDown();
 	}
 
-	public function testFile() {
+	public function testFile(): void {
 		$data = "dummy file data\n";
 		$this->storage->file_put_contents('foo.txt', $data);
 		$this->scanner->scanFile('foo.txt');
@@ -64,11 +68,11 @@ class ScannerTest extends TestCase {
 		$this->assertEquals($cachedData['mimetype'], 'image/png');
 	}
 
-	public function testFile4Byte() {
+	public function testFile4Byte(): void {
 		$data = "dummy file data\n";
 		$this->storage->file_put_contents('foo🙈.txt', $data);
 
-		if (OC::$server->getDatabaseConnection()->supports4ByteText()) {
+		if (Server::get(IDBConnection::class)->supports4ByteText()) {
 			$this->assertNotNull($this->scanner->scanFile('foo🙈.txt'));
 			$this->assertTrue($this->cache->inCache('foo🙈.txt'), true);
 
@@ -82,7 +86,7 @@ class ScannerTest extends TestCase {
 		}
 	}
 
-	public function testFileInvalidChars() {
+	public function testFileInvalidChars(): void {
 		$data = "dummy file data\n";
 		$this->storage->file_put_contents("foo\nbar.txt", $data);
 
@@ -99,7 +103,7 @@ class ScannerTest extends TestCase {
 		$this->storage->file_put_contents('folder/bar.txt', $textData);
 	}
 
-	public function testFolder() {
+	public function testFolder(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('');
@@ -121,7 +125,7 @@ class ScannerTest extends TestCase {
 		$this->assertEquals($cachedDataFolder2['size'], $cachedDataText2['size']);
 	}
 
-	public function testShallow() {
+	public function testShallow(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('', IScanner::SCAN_SHALLOW);
@@ -149,21 +153,21 @@ class ScannerTest extends TestCase {
 		$this->assertNotEquals($cachedDataFolder['size'], -1);
 	}
 
-	public function testBackgroundScan() {
+	public function testBackgroundScan(): void {
 		$this->fillTestFolders();
 		$this->storage->mkdir('folder2');
 		$this->storage->file_put_contents('folder2/bar.txt', 'foobar');
 
 		$this->scanner->scan('', IScanner::SCAN_SHALLOW);
 		$this->assertFalse($this->cache->inCache('folder/bar.txt'));
-		$this->assertFalse($this->cache->inCache('folder/2bar.txt'));
+		$this->assertFalse($this->cache->inCache('folder2/bar.txt'));
 		$cachedData = $this->cache->get('');
 		$this->assertEquals(-1, $cachedData['size']);
 
 		$this->scanner->backgroundScan();
 
 		$this->assertTrue($this->cache->inCache('folder/bar.txt'));
-		$this->assertTrue($this->cache->inCache('folder/bar.txt'));
+		$this->assertTrue($this->cache->inCache('folder2/bar.txt'));
 
 		$cachedData = $this->cache->get('');
 		$this->assertnotEquals(-1, $cachedData['size']);
@@ -171,23 +175,22 @@ class ScannerTest extends TestCase {
 		$this->assertFalse($this->cache->getIncomplete());
 	}
 
-	public function testBackgroundScanOnlyRecurseIncomplete() {
+	public function testBackgroundScanOnlyRecurseIncomplete(): void {
 		$this->fillTestFolders();
 		$this->storage->mkdir('folder2');
 		$this->storage->file_put_contents('folder2/bar.txt', 'foobar');
 
 		$this->scanner->scan('', IScanner::SCAN_SHALLOW);
 		$this->assertFalse($this->cache->inCache('folder/bar.txt'));
-		$this->assertFalse($this->cache->inCache('folder/2bar.txt'));
 		$this->assertFalse($this->cache->inCache('folder2/bar.txt'));
-		$this->cache->put('folder2', ['size' => 1]); // mark as complete
+		// Mark folder2 complete so the incomplete-only scan skips its contents.
+		$this->cache->put('folder2', ['size' => 1]);
 
 		$cachedData = $this->cache->get('');
 		$this->assertEquals(-1, $cachedData['size']);
 
 		$this->scanner->scan('', IScanner::SCAN_RECURSIVE_INCOMPLETE, IScanner::REUSE_ETAG | IScanner::REUSE_SIZE);
 
-		$this->assertTrue($this->cache->inCache('folder/bar.txt'));
 		$this->assertTrue($this->cache->inCache('folder/bar.txt'));
 		$this->assertFalse($this->cache->inCache('folder2/bar.txt'));
 
@@ -197,7 +200,7 @@ class ScannerTest extends TestCase {
 		$this->assertFalse($this->cache->getIncomplete());
 	}
 
-	public function testBackgroundScanNestedIncompleteFolders() {
+	public function testBackgroundScanNestedIncompleteFolders(): void {
 		$this->storage->mkdir('folder');
 		$this->scanner->backgroundScan();
 
@@ -208,7 +211,7 @@ class ScannerTest extends TestCase {
 		$this->cache->put('folder', ['size' => -1]);
 		$this->cache->put('folder/subfolder1', ['size' => -1]);
 
-		// do a scan to get the folders into the cache.
+		// Cache the newly created directory tree before adding files to it.
 		$this->scanner->backgroundScan();
 
 		$this->assertTrue($this->cache->inCache('folder/subfolder1/subfolder3'));
@@ -217,7 +220,7 @@ class ScannerTest extends TestCase {
 		$this->storage->file_put_contents('folder/subfolder1/subfolder3/bar3.txt', 'foobar');
 		$this->storage->file_put_contents('folder/subfolder2/bar2.txt', 'foobar');
 
-		//mark folders as incomplete.
+		// Mark the new files' parent folders incomplete to simulate notifications.
 		$this->cache->put('folder/subfolder1', ['size' => -1]);
 		$this->cache->put('folder/subfolder2', ['size' => -1]);
 		$this->cache->put('folder/subfolder1/subfolder3', ['size' => -1]);
@@ -228,14 +231,13 @@ class ScannerTest extends TestCase {
 		$this->assertTrue($this->cache->inCache('folder/subfolder2/bar2.txt'));
 		$this->assertTrue($this->cache->inCache('folder/subfolder1/subfolder3/bar3.txt'));
 
-		//check if folder sizes are correct.
 		$this->assertEquals(18, $this->cache->get('folder')['size']);
 		$this->assertEquals(12, $this->cache->get('folder/subfolder1')['size']);
 		$this->assertEquals(6, $this->cache->get('folder/subfolder1/subfolder3')['size']);
 		$this->assertEquals(6, $this->cache->get('folder/subfolder2')['size']);
 	}
 
-	public function testReuseExisting() {
+	public function testReuseExisting(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('');
@@ -274,7 +276,7 @@ class ScannerTest extends TestCase {
 		$this->assertEquals($oldData['size'], $newData['size']);
 	}
 
-	public function testRemovedFile() {
+	public function testRemovedFile(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('');
@@ -284,7 +286,7 @@ class ScannerTest extends TestCase {
 		$this->assertFalse($this->cache->inCache('foo.txt'));
 	}
 
-	public function testRemovedFolder() {
+	public function testRemovedFolder(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('');
@@ -295,7 +297,7 @@ class ScannerTest extends TestCase {
 		$this->assertFalse($this->cache->inCache('folder/bar.txt'));
 	}
 
-	public function testScanRemovedFile() {
+	public function testScanRemovedFile(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('');
@@ -305,12 +307,12 @@ class ScannerTest extends TestCase {
 		$this->assertFalse($this->cache->inCache('folder/bar.txt'));
 	}
 
-	public function testETagRecreation() {
+	public function testETagRecreation(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('folder/bar.txt');
 
-		// manipulate etag to simulate an empty etag
+		// Simulate a cached file with an empty ETag.
 		$this->scanner->scan('', IScanner::SCAN_SHALLOW, IScanner::REUSE_ETAG);
 		/** @var CacheEntry $data0 */
 		$data0 = $this->cache->get('folder/bar.txt');
@@ -322,26 +324,26 @@ class ScannerTest extends TestCase {
 		$data0['etag'] = '';
 		$this->cache->put('folder/bar.txt', $data0->getData());
 
-		// rescan
+		// Rescanning must replace the empty cached ETag.
 		$this->scanner->scan('folder/bar.txt', IScanner::SCAN_SHALLOW, IScanner::REUSE_ETAG);
 
-		// verify cache content
+		// The recreated ETag must be non-empty.
 		$newData0 = $this->cache->get('folder/bar.txt');
 		$this->assertIsString($newData0['etag']);
 		$this->assertNotEmpty($newData0['etag']);
 	}
 
-	public function testRepairParent() {
+	public function testRepairParent(): void {
 		$this->fillTestFolders();
 		$this->scanner->scan('');
 		$this->assertTrue($this->cache->inCache('folder/bar.txt'));
 		$oldFolderId = $this->cache->getId('folder');
 
 		// delete the folder without removing the children
-		$query = OC::$server->getDatabaseConnection()->getQueryBuilder();
+		$query = Server::get(IDBConnection::class)->getQueryBuilder();
 		$query->delete('filecache')
 			->where($query->expr()->eq('fileid', $query->createNamedParameter($oldFolderId)));
-		$query->execute();
+		$query->executeStatement();
 
 		$cachedData = $this->cache->get('folder/bar.txt');
 		$this->assertEquals($oldFolderId, $cachedData['parent']);
@@ -357,17 +359,17 @@ class ScannerTest extends TestCase {
 		$this->assertEquals($newFolderId, $cachedData['parent']);
 	}
 
-	public function testRepairParentShallow() {
+	public function testRepairParentShallow(): void {
 		$this->fillTestFolders();
 		$this->scanner->scan('');
 		$this->assertTrue($this->cache->inCache('folder/bar.txt'));
 		$oldFolderId = $this->cache->getId('folder');
 
 		// delete the folder without removing the children
-		$query = OC::$server->getDatabaseConnection()->getQueryBuilder();
+		$query = Server::get(IDBConnection::class)->getQueryBuilder();
 		$query->delete('filecache')
 			->where($query->expr()->eq('fileid', $query->createNamedParameter($oldFolderId)));
-		$query->execute();
+		$query->executeStatement();
 
 		$cachedData = $this->cache->get('folder/bar.txt');
 		$this->assertEquals($oldFolderId, $cachedData['parent']);
@@ -384,18 +386,18 @@ class ScannerTest extends TestCase {
 	}
 
 	/**
-	 * @dataProvider dataTestIsPartialFile
 	 *
 	 * @param string $path
 	 * @param bool $expected
 	 */
-	public function testIsPartialFile($path, $expected) {
+	#[\PHPUnit\Framework\Attributes\DataProvider('dataTestIsPartialFile')]
+	public function testIsPartialFile($path, $expected): void {
 		$this->assertSame($expected,
 			$this->scanner->isPartialFile($path)
 		);
 	}
 
-	public function dataTestIsPartialFile() {
+	public static function dataTestIsPartialFile(): array {
 		return [
 			['foo.txt.part', true],
 			['/sub/folder/foo.txt.part', true],
@@ -405,26 +407,26 @@ class ScannerTest extends TestCase {
 		];
 	}
 
-	public function testNoETagUnscannedFolder() {
+	public function testNoETagUnscannedFolder(): void {
 		$this->fillTestFolders();
 
 		$this->scanner->scan('');
 
 		$oldFolderEntry = $this->cache->get('folder');
-		// create a new file in a folder by keeping the mtime unchanged, but mark the folder as unscanned
+		// Add a file without changing the folder mtime, then mark the folder unscanned.
 		$this->storage->file_put_contents('folder/new.txt', 'foo');
 		$this->storage->touch('folder', $oldFolderEntry->getMTime());
 		$this->cache->update($oldFolderEntry->getId(), ['size' => -1]);
 
 		$this->scanner->scan('');
 
-		$this->cache->inCache('folder/new.txt');
+		$this->assertTrue($this->cache->inCache('folder/new.txt'));
 
 		$newFolderEntry = $this->cache->get('folder');
 		$this->assertNotEquals($newFolderEntry->getEtag(), $oldFolderEntry->getEtag());
 	}
 
-	public function testNoETagUnscannedSubFolder() {
+	public function testNoETagUnscannedSubFolder(): void {
 		$this->fillTestFolders();
 		$this->storage->mkdir('folder/sub');
 
@@ -432,17 +434,18 @@ class ScannerTest extends TestCase {
 
 		$oldFolderEntry1 = $this->cache->get('folder');
 		$oldFolderEntry2 = $this->cache->get('folder/sub');
-		// create a new file in a folder by keeping the mtime unchanged, but mark the folder as unscanned
+		// Add a file without changing its parent folder's mtime, then mark that folder unscanned.
 		$this->storage->file_put_contents('folder/sub/new.txt', 'foo');
-		$this->storage->touch('folder/sub', $oldFolderEntry1->getMTime());
+		$this->storage->touch('folder/sub', $oldFolderEntry2->getMTime());
 
-		// we only mark the direct parent as unscanned, which is the current "notify" behavior
+		// Notifications mark the new file's direct parent as unscanned, not its ancestors.
 		$this->cache->update($oldFolderEntry2->getId(), ['size' => -1]);
 
 		$this->scanner->scan('');
 
-		$this->cache->inCache('folder/new.txt');
+		$this->assertTrue($this->cache->inCache('folder/sub/new.txt'));
 
+		// The changed subfolder ETag must also be reflected in its ancestor.
 		$newFolderEntry1 = $this->cache->get('folder');
 		$this->assertNotEquals($newFolderEntry1->getEtag(), $oldFolderEntry1->getEtag());
 		$newFolderEntry2 = $this->cache->get('folder/sub');

@@ -1,60 +1,38 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2017, Sandro Lutz <sandro.lutz@temparus.ch>
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Arthur Schiwon <blizzz@arthur-schiwon.de>
- * @author Bernhard Posselt <dev@bernhard-posselt.com>
- * @author Bjoern Schiessle <bjoern@schiessle.org>
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Felix Rupp <github@felixrupp.com>
- * @author Greta Doci <gretadoci@gmail.com>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Jörn Friedrich Dreyer <jfd@butonic.de>
- * @author Lionel Elie Mamane <lionel@mamane.lu>
- * @author Lukas Reschke <lukas@statuscode.ch>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Robin McCorkell <robin@mccorkell.me.uk>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Sandro Lutz <sandro.lutz@temparus.ch>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- * @author Vincent Petry <vincent@nextcloud.com>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2017 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC\User;
 
 use OC;
+use OC\Authentication\Events\LoginFailed;
 use OC\Authentication\Exceptions\PasswordlessTokenException;
 use OC\Authentication\Exceptions\PasswordLoginForbiddenException;
+use OC\Authentication\RememberLogin\RememberLoginToken;
+use OC\Authentication\RememberLogin\RememberLoginTokenMapper;
 use OC\Authentication\Token\IProvider;
 use OC\Authentication\Token\IToken;
+use OC\Authentication\Token\PublicKeyToken;
+use OC\Authentication\TwoFactorAuth\Manager as TwoFactorAuthManager;
 use OC\Hooks\Emitter;
 use OC\Hooks\PublicEmitter;
-use OC_User;
-use OC_Util;
+use OC\Http\CookieHelper;
+use OC\Security\CSRF\CsrfTokenManager;
 use OCA\DAV\Connector\Sabre\Auth;
+use OCP\AppFramework\Db\DoesNotExistException;
+use OCP\AppFramework\Db\TTransactional;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\Authentication\Exceptions\ExpiredTokenException;
 use OCP\Authentication\Exceptions\InvalidTokenException;
+use OCP\DB\Exception;
 use OCP\EventDispatcher\GenericEvent;
 use OCP\EventDispatcher\IEventDispatcher;
-use OCP\Files\NotPermittedException;
 use OCP\IConfig;
+use OCP\IDBConnection;
 use OCP\IRequest;
 use OCP\ISession;
 use OCP\IUser;
@@ -62,9 +40,16 @@ use OCP\IUserSession;
 use OCP\Lockdown\ILockdownManager;
 use OCP\Security\Bruteforce\IThrottler;
 use OCP\Security\ISecureRandom;
+use OCP\Server;
 use OCP\Session\Exceptions\SessionNotAvailableException;
+use OCP\User\Events\BeforeUserLoggedInEvent;
+use OCP\User\Events\BeforeUserLoggedInWithCookieEvent;
+use OCP\User\Events\BeforeUserLoggedOutEvent;
 use OCP\User\Events\PostLoginEvent;
 use OCP\User\Events\UserFirstTimeLoggedInEvent;
+use OCP\User\Events\UserLoggedInEvent;
+use OCP\User\Events\UserLoggedInWithCookieEvent;
+use OCP\User\Events\UserLoggedOutEvent;
 use OCP\Util;
 use Psr\Log\LoggerInterface;
 
@@ -72,72 +57,49 @@ use Psr\Log\LoggerInterface;
  * Class Session
  *
  * Hooks available in scope \OC\User:
- * - preSetPassword(\OC\User\User $user, string $password, string $recoverPassword)
- * - postSetPassword(\OC\User\User $user, string $password, string $recoverPassword)
- * - preDelete(\OC\User\User $user)
- * - postDelete(\OC\User\User $user)
- * - preCreateUser(string $uid, string $password)
- * - postCreateUser(\OC\User\User $user)
  * - assignedUserId(string $uid)
  * - preUnassignedUserId(string $uid)
  * - postUnassignedUserId(string $uid)
- * - preLogin(string $user, string $password)
  * - postLogin(\OC\User\User $user, string $loginName, string $password, boolean $isTokenLogin)
- * - preRememberedLogin(string $uid)
- * - postRememberedLogin(\OC\User\User $user)
  * - logout()
  * - postLogout()
  *
  * @package OC\User
  */
 class Session implements IUserSession, Emitter {
-	/** @var Manager $manager */
-	private $manager;
+	use TTransactional;
 
-	/** @var ISession $session */
-	private $session;
+	protected ?IUser $activeUser = null;
 
-	/** @var ITimeFactory */
-	private $timeFactory;
+	// bool, stores if a user want to access a resource anonymously, e.g if they open a public link
+	private bool $incognitoMode = false;
 
-	/** @var IProvider */
-	private $tokenProvider;
+	private ?RememberLoginTokenMapper $rememberLoginTokenMapper = null;
+	private ?IThrottler $throttler = null;
 
-	/** @var IConfig */
-	private $config;
-
-	/** @var User $activeUser */
-	protected $activeUser;
-
-	/** @var ISecureRandom */
-	private $random;
-
-	/** @var ILockdownManager  */
-	private $lockdownManager;
-
-	private LoggerInterface $logger;
-	/** @var IEventDispatcher */
-	private $dispatcher;
-
-	public function __construct(Manager $manager,
-		ISession $session,
-		ITimeFactory $timeFactory,
-		?IProvider $tokenProvider,
-		IConfig $config,
-		ISecureRandom $random,
-		ILockdownManager $lockdownManager,
-		LoggerInterface $logger,
-		IEventDispatcher $dispatcher
+	public function __construct(
+		private Manager $manager,
+		private ISession $session,
+		private ITimeFactory $timeFactory,
+		private ?IProvider $tokenProvider,
+		private IConfig $config,
+		private ISecureRandom $random,
+		private ILockdownManager $lockdownManager,
+		private LoggerInterface $logger,
+		private IEventDispatcher $dispatcher,
 	) {
-		$this->manager = $manager;
-		$this->session = $session;
-		$this->timeFactory = $timeFactory;
-		$this->tokenProvider = $tokenProvider;
-		$this->config = $config;
-		$this->random = $random;
-		$this->lockdownManager = $lockdownManager;
-		$this->logger = $logger;
-		$this->dispatcher = $dispatcher;
+	}
+
+	private function getRememberLoginTokenMapper(): RememberLoginTokenMapper {
+		if ($this->rememberLoginTokenMapper === null) {
+			$this->rememberLoginTokenMapper = Server::get(RememberLoginTokenMapper::class);
+		}
+		return $this->rememberLoginTokenMapper;
+	}
+
+	private function getThrottler(): IThrottler {
+		$this->throttler ??= Server::get(IThrottler::class);
+		return $this->throttler;
 	}
 
 	/**
@@ -152,6 +114,7 @@ class Session implements IUserSession, Emitter {
 	 * @param string $method
 	 * @param callable $callback
 	 */
+	#[\Override]
 	public function listen($scope, $method, callable $callback) {
 		$this->manager->listen($scope, $method, $callback);
 	}
@@ -161,7 +124,8 @@ class Session implements IUserSession, Emitter {
 	 * @param string $method optional
 	 * @param callable $callback optional
 	 */
-	public function removeListener($scope = null, $method = null, callable $callback = null) {
+	#[\Override]
+	public function removeListener($scope = null, $method = null, ?callable $callback = null) {
 		$this->manager->removeListener($scope, $method, $callback);
 	}
 
@@ -201,12 +165,28 @@ class Session implements IUserSession, Emitter {
 	 *
 	 * @param IUser|null $user
 	 */
-	public function setUser($user) {
-		if (is_null($user)) {
+	#[\Override]
+	public function setUser($user): void {
+		$previousUserId = $this->session->get('user_id');
+		$newUserId = $user?->getUID();
+		if ($previousUserId !== null && $previousUserId !== $newUserId) {
+			$this->session->clear();
+		}
+		if (is_null($newUserId)) {
 			$this->session->remove('user_id');
 		} else {
-			$this->session->set('user_id', $user->getUID());
+			$this->session->set('user_id', $newUserId);
 		}
+		$this->activeUser = $user;
+	}
+
+	/**
+	 * Temporarily set the currently active user without persisting in the session
+	 *
+	 * @param IUser|null $user
+	 */
+	#[\Override]
+	public function setVolatileActiveUser(?IUser $user): void {
 		$this->activeUser = $user;
 	}
 
@@ -215,10 +195,9 @@ class Session implements IUserSession, Emitter {
 	 *
 	 * @return IUser|null Current user, otherwise null
 	 */
+	#[\Override]
 	public function getUser() {
-		// FIXME: This is a quick'n dirty work-around for the incognito mode as
-		// described at https://github.com/owncloud/core/pull/12912#issuecomment-67391155
-		if (OC_User::isIncognitoMode()) {
+		if ($this->isIncognitoMode()) {
 			return null;
 		}
 		if (is_null($this->activeUser)) {
@@ -233,6 +212,16 @@ class Session implements IUserSession, Emitter {
 			$this->validateSession();
 		}
 		return $this->activeUser;
+	}
+
+	#[\Override]
+	public function isIncognitoMode(): bool {
+		return $this->incognitoMode;
+	}
+
+	#[\Override]
+	public function setIncognitoMode(bool $mode): void {
+		$this->incognitoMode = $mode;
 	}
 
 	/**
@@ -255,9 +244,14 @@ class Session implements IUserSession, Emitter {
 			$token = $appPassword;
 		}
 
-		if (!$this->validateToken($token)) {
+		if ($this->validateToken($token, checkOwner: true) === null) {
 			// Session was invalidated
 			$this->logout();
+		}
+
+		// Update last seen timestamp
+		if ($this->isLoggedIn()) {
+			$this->getUser()->updateLastLoginTimestamp();
 		}
 	}
 
@@ -266,6 +260,7 @@ class Session implements IUserSession, Emitter {
 	 *
 	 * @return bool if logged in
 	 */
+	#[\Override]
 	public function isLoggedIn() {
 		$user = $this->getUser();
 		if (is_null($user)) {
@@ -310,10 +305,12 @@ class Session implements IUserSession, Emitter {
 	/**
 	 * @return null|string
 	 */
+	#[\Override]
 	public function getImpersonatingUserID(): ?string {
 		return $this->session->get('oldUserId');
 	}
 
+	#[\Override]
 	public function setImpersonatingUserID(bool $useCurrentUser = true): void {
 		if ($useCurrentUser === false) {
 			$this->session->remove('oldUserId');
@@ -323,7 +320,7 @@ class Session implements IUserSession, Emitter {
 		$currentUser = $this->getUser();
 
 		if ($currentUser === null) {
-			throw new \OC\User\NoUserException();
+			throw new NoUserException();
 		}
 		$this->session->set('oldUserId', $currentUser->getUID());
 	}
@@ -348,17 +345,31 @@ class Session implements IUserSession, Emitter {
 	 * @return boolean|null
 	 * @throws LoginException
 	 */
+	#[\Override]
 	public function login($uid, $password) {
+		$this->dispatcher->dispatchTyped(new BeforeUserLoggedInEvent($uid, $password));
+		return $this->loginWithCredentials($uid, $password);
+	}
+
+	/**
+	 * Log a user in with a login name and either a password or an app token
+	 *
+	 * Callers dispatch BeforeUserLoggedInEvent themselves.
+	 *
+	 * @throws LoginException
+	 */
+	protected function loginWithCredentials(string $uid, string $password): bool {
 		$this->session->regenerateId();
-		if ($this->validateToken($password, $uid)) {
-			return $this->loginWithToken($password);
+		$dbToken = $this->validateToken($password, $uid);
+		if ($dbToken !== null) {
+			return $this->loginWithToken($dbToken, $this->getTokenLoginPassword($dbToken, $password));
 		}
 		return $this->loginWithPassword($uid, $password);
 	}
 
 	/**
 	 * @param IUser $user
-	 * @param array $loginDetails
+	 * @param array{loginName:string,password:string,token?:IToken} $loginDetails
 	 * @param bool $regenerateSessionId
 	 * @return true returns true if login successful or an exception otherwise
 	 * @throws LoginException
@@ -367,8 +378,8 @@ class Session implements IUserSession, Emitter {
 		if (!$user->isEnabled()) {
 			// disabled users can not log in
 			// injecting l10n does not work - there is a circular dependency between session and \OCP\L10N\IFactory
-			$message = \OCP\Util::getL10N('lib')->t('User disabled');
-			throw new LoginException($message);
+			$message = Util::getL10N('lib')->t('Account disabled');
+			throw new DisabledUserException($message);
 		}
 
 		if ($regenerateSessionId) {
@@ -383,6 +394,7 @@ class Session implements IUserSession, Emitter {
 		if ($isToken) {
 			$this->setToken($loginDetails['token']->getId());
 			$this->lockdownManager->setToken($loginDetails['token']);
+			$user->updateLastLoginTimestamp();
 			$firstTimeLogin = false;
 		} else {
 			$this->setToken(null);
@@ -390,6 +402,12 @@ class Session implements IUserSession, Emitter {
 		}
 
 		$this->dispatcher->dispatchTyped(new PostLoginEvent(
+			$user,
+			$loginDetails['loginName'],
+			$loginDetails['password'],
+			$isToken
+		));
+		$this->dispatcher->dispatchTyped(new UserLoggedInEvent(
 			$user,
 			$loginDetails['loginName'],
 			$loginDetails['password'],
@@ -406,7 +424,7 @@ class Session implements IUserSession, Emitter {
 			return true;
 		}
 
-		$message = \OCP\Util::getL10N('lib')->t('Login canceled by app');
+		$message = Util::getL10N('lib')->t('Login canceled by app');
 		throw new LoginException($message);
 	}
 
@@ -431,26 +449,29 @@ class Session implements IUserSession, Emitter {
 		$remoteAddress = $request->getRemoteAddress();
 		$currentDelay = $throttler->sleepDelayOrThrowOnMax($remoteAddress, 'login');
 
-		if ($this->manager instanceof PublicEmitter) {
-			$this->manager->emit('\OC\User', 'preLogin', [$user, $password]);
-		}
+		$this->dispatcher->dispatchTyped(new BeforeUserLoggedInEvent($user, $password));
 
 		try {
-			$isTokenPassword = $this->isTokenPassword($password);
-		} catch (ExpiredTokenException $e) {
+			$dbToken = $this->getTokenFromPassword($password);
+			$isTokenPassword = $dbToken !== null;
+			if (($dbToken instanceof PublicKeyToken)
+				&& !in_array($dbToken->getType(), [IToken::PERMANENT_TOKEN,IToken::ONETIME_TOKEN], true)
+			) {
+				// Refuse session tokens here, only app tokens and onetime tokens are handled
+				return false;
+			}
+		} catch (ExpiredTokenException) {
 			// Just return on an expired token no need to check further or record a failed login
 			return false;
 		}
 
-		if (!$isTokenPassword && $this->isTokenAuthEnforced()) {
-			throw new PasswordLoginForbiddenException();
-		}
-		if (!$isTokenPassword && $this->isTwoFactorEnforced($user)) {
+		if (!$isTokenPassword && ($this->isTokenAuthEnforced() || $this->isTwoFactorEnforced($user))) {
+			$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
 			throw new PasswordLoginForbiddenException();
 		}
 
 		// Try to login with this username and password
-		if (!$this->login($user, $password)) {
+		if (!$this->loginWithCredentials($user, $password)) {
 			// Failed, maybe the user used their email address
 			if (!filter_var($user, FILTER_VALIDATE_EMAIL)) {
 				$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
@@ -464,7 +485,7 @@ class Session implements IUserSession, Emitter {
 					&& $this->validateTokenLoginName($userFromToken->getEMailAddress(), $dbToken);
 			} else {
 				$users = $this->manager->getByEmail($user);
-				$isValidEmailLogin = (\count($users) === 1 && $this->login($users[0]->getUID(), $password));
+				$isValidEmailLogin = (\count($users) === 1 && $this->loginWithCredentials($users[0]->getUID(), $password));
 			}
 
 			if (!$isValidEmailLogin) {
@@ -474,20 +495,32 @@ class Session implements IUserSession, Emitter {
 		}
 
 		if ($isTokenPassword) {
-			$this->session->set('app_password', $password);
-		} elseif ($this->supportsCookies($request)) {
-			// Password login, but cookies supported -> create (browser) session token
-			$this->createSessionToken($request, $this->getUser()->getUID(), $user, $password);
+			if ($dbToken instanceof PublicKeyToken && $dbToken->getType() === IToken::ONETIME_TOKEN) {
+				$this->tokenProvider->invalidateTokenById($dbToken->getUID(), $dbToken->getId());
+				if ($request->getPathInfo() !== '/core/getapppassword-onetime') {
+					return false;
+				}
+
+				$this->session->set('one_time_token', $password);
+			} else {
+				$this->session->set('app_password', $password);
+			}
+		} else {
+			$this->session->set('last-password-confirm', $this->timeFactory->getTime());
+			if ($this->supportsCookies($request)) {
+				// Password login, but cookies supported -> create (browser) session token
+				$this->createSessionToken($request, $this->getUser()->getUID(), $user, $password);
+			}
 		}
 
 		return true;
 	}
 
 	private function handleLoginFailed(IThrottler $throttler, int $currentDelay, string $remoteAddress, string $user, ?string $password) {
-		$this->logger->warning("Login failed: '" . $user . "' (Remote IP: '" . $remoteAddress . "')", ['app' => 'core']);
+		$this->logger->debug("Login failed: '" . $user . "' (Remote IP: '" . $remoteAddress . "')", ['app' => 'core', 'exception' => new \Exception()]);
 
-		$throttler->registerAttempt('login', $remoteAddress, ['user' => $user]);
-		$this->dispatcher->dispatchTyped(new OC\Authentication\Events\LoginFailed($user, $password));
+		$throttler->registerUniqueAttempt('login', $remoteAddress, [$user, $password], ['user' => $user]);
+		$this->dispatcher->dispatchTyped(new LoginFailed($user, $password));
 
 		if ($currentDelay === 0) {
 			$throttler->sleepDelayOrThrowOnMax($remoteAddress, 'login');
@@ -507,11 +540,7 @@ class Session implements IUserSession, Emitter {
 	}
 
 	protected function isTwoFactorEnforced($username) {
-		Util::emitHook(
-			'\OCA\Files_Sharing\API\Server2Server',
-			'preLoginNameUsedAsUserName',
-			['uid' => &$username]
-		);
+		$username = $this->manager->getUserNameFromLoginName($username);
 		$user = $this->manager->get($username);
 		if (is_null($user)) {
 			$users = $this->manager->getByEmail($username);
@@ -524,27 +553,24 @@ class Session implements IUserSession, Emitter {
 			$user = $users[0];
 		}
 		// DI not possible due to cyclic dependencies :'-/
-		return OC::$server->getTwoFactorAuthManager()->isTwoFactorAuthenticated($user);
+		return Server::get(TwoFactorAuthManager::class)->isTwoFactorAuthenticated($user);
 	}
 
 	/**
 	 * Check if the given 'password' is actually a device token
 	 *
-	 * @param string $password
-	 * @return boolean
 	 * @throws ExpiredTokenException
 	 */
-	public function isTokenPassword($password) {
+	private function getTokenFromPassword(string $password): ?\OCP\Authentication\Token\IToken {
 		try {
-			$this->tokenProvider->getToken($password);
-			return true;
+			return $this->tokenProvider->getToken($password);
 		} catch (ExpiredTokenException $e) {
 			throw $e;
 		} catch (InvalidTokenException $ex) {
 			$this->logger->debug('Token is not valid: ' . $ex->getMessage(), [
 				'exception' => $ex,
 			]);
-			return false;
+			return null;
 		}
 	}
 
@@ -552,28 +578,13 @@ class Session implements IUserSession, Emitter {
 		if ($refreshCsrfToken) {
 			// TODO: mock/inject/use non-static
 			// Refresh the token
-			\OC::$server->getCsrfTokenManager()->refreshToken();
+			Server::get(CsrfTokenManager::class)->refreshToken();
 		}
 
 		if ($firstTimeLogin) {
-			//we need to pass the user name, which may differ from login name
-			$user = $this->getUser()->getUID();
-			OC_Util::setupFS($user);
-
-			// TODO: lock necessary?
-			//trigger creation of user home and /files folder
-			$userFolder = \OC::$server->getUserFolder($user);
-
-			try {
-				// copy skeleton
-				\OC_Util::copySkeleton($user, $userFolder);
-			} catch (NotPermittedException $ex) {
-				// read only uses
-			}
-
 			// trigger any other initialization
-			\OC::$server->get(IEventDispatcher::class)->dispatch(IUser::class . '::firstLogin', new GenericEvent($this->getUser()));
-			\OC::$server->get(IEventDispatcher::class)->dispatchTyped(new UserFirstTimeLoggedInEvent($this->getUser()));
+			$this->dispatcher->dispatch(IUser::class . '::firstLogin', new GenericEvent($this->getUser()));
+			$this->dispatcher->dispatchTyped(new UserFirstTimeLoggedInEvent($this->getUser()));
 		}
 	}
 
@@ -601,15 +612,13 @@ class Session implements IUserSession, Emitter {
 						Auth::DAV_AUTHENTICATED, $this->getUser()->getUID()
 					);
 
-					// Set the last-password-confirm session to make the sudo mode work
-					$this->session->set('last-password-confirm', $this->timeFactory->getTime());
-
 					return true;
 				}
 				// If credentials were provided, they need to be valid, otherwise we do boom
 				throw new LoginException();
 			} catch (PasswordLoginForbiddenException $ex) {
-				// Nothing to do
+				// If credentials were provided, they need to be valid, otherwise we do boom
+				throw new LoginException(previous: $ex);
 			}
 		}
 		return false;
@@ -634,30 +643,27 @@ class Session implements IUserSession, Emitter {
 	}
 
 	/**
-	 * Log an user in with a given token (id)
+	 * Decrypt the login password stored in a token
 	 *
-	 * @param string $token
+	 * @return string the password, or an empty string for passwordless tokens
+	 */
+	private function getTokenLoginPassword(IToken $dbToken, string $token): string {
+		try {
+			return $this->tokenProvider->getPassword($dbToken, $token);
+		} catch (PasswordlessTokenException $ex) {
+			return '';
+		}
+	}
+
+	/**
+	 * Log an user in with a given token
+	 *
+	 * @param string $password the login password decrypted from the token
 	 * @return boolean
 	 * @throws LoginException if an app canceled the login process or the user is not enabled
 	 */
-	private function loginWithToken($token) {
-		try {
-			$dbToken = $this->tokenProvider->getToken($token);
-		} catch (InvalidTokenException $ex) {
-			return false;
-		}
+	private function loginWithToken(IToken $dbToken, string $password) {
 		$uid = $dbToken->getUID();
-
-		// When logging in with token, the password must be decrypted first before passing to login hook
-		$password = '';
-		try {
-			$password = $this->tokenProvider->getPassword($dbToken, $token);
-		} catch (PasswordlessTokenException $ex) {
-			// Ignore and use empty string instead
-		}
-
-		$this->manager->emit('\OC\User', 'preLogin', [$dbToken->getLoginName(), $password]);
-
 		$user = $this->manager->get($uid);
 		if (is_null($user)) {
 			// user does not exist
@@ -676,15 +682,15 @@ class Session implements IUserSession, Emitter {
 
 	/**
 	 * Create a new session token for the given user credentials
-	 *
-	 * @param IRequest $request
-	 * @param string $uid user UID
-	 * @param string $loginName login name
-	 * @param string $password
-	 * @param int $remember
-	 * @return boolean
 	 */
-	public function createSessionToken(IRequest $request, $uid, $loginName, $password = null, $remember = IToken::DO_NOT_REMEMBER) {
+	public function createSessionToken(
+		IRequest $request,
+		string $uid,
+		string $loginName,
+		?string $password = null,
+		int $remember = IToken::DO_NOT_REMEMBER,
+		?int $expires = null,
+	): bool {
 		if (is_null($this->manager->get($uid))) {
 			// User does not exist
 			return false;
@@ -693,9 +699,30 @@ class Session implements IUserSession, Emitter {
 		try {
 			$sessionId = $this->session->getId();
 			$pwd = $this->getPassword($password);
-			// Make sure the current sessionId has no leftover tokens
-			$this->tokenProvider->invalidateToken($sessionId);
-			$this->tokenProvider->generateToken($sessionId, $uid, $loginName, $pwd, $name, IToken::TEMPORARY_TOKEN, $remember);
+			try {
+				// Make sure the current sessionId has no leftover tokens
+				$this->atomic(function () use ($sessionId, $uid, $loginName, $pwd, $name, $remember, $expires): void {
+					$this->tokenProvider->invalidateToken($sessionId);
+					$this->tokenProvider->generateToken($sessionId, $uid, $loginName, $pwd, $name, IToken::TEMPORARY_TOKEN, $remember, expires:$expires);
+				}, Server::get(IDBConnection::class));
+			} catch (Exception $e) {
+				if ($e->getReason() !== Exception::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+					throw $e;
+				}
+				// It's rare, but if two requests of the same session (e.g. env-based SAML)
+				// try to create the session token they might end up here at the same time
+				// because we use the session ID as token and a new db token is created
+				// with every request.
+				//
+				// This has to happen after the transaction was rolled back, as PostgreSQL
+				// rejects any further query in a transaction that had an error.
+				//
+				// If the UIDs match, then this should be fine.
+				$existing = $this->tokenProvider->getToken($sessionId);
+				if ($existing->getUID() !== $uid) {
+					throw new \Exception('Token conflict handled, but UIDs do not match. This should not happen', 0, $e);
+				}
+			}
 			return true;
 		} catch (SessionNotAvailableException $ex) {
 			// This can happen with OCC, where a memory session is used
@@ -734,7 +761,7 @@ class Session implements IUserSession, Emitter {
 	 * @param string $token
 	 * @return boolean
 	 */
-	private function checkTokenCredentials(IToken $dbToken, $token) {
+	private function checkTokenCredentials(IToken $dbToken, $token, array &$reason) {
 		// Check whether login credentials are still valid and the user was not disabled
 		// This check is performed each 5 minutes
 		$lastCheck = $dbToken->getLastCheck() ? : 0;
@@ -747,35 +774,49 @@ class Session implements IUserSession, Emitter {
 		try {
 			$pwd = $this->tokenProvider->getPassword($dbToken, $token);
 		} catch (InvalidTokenException $ex) {
+			$reason = [
+				'exception' => $ex,
+			];
+
 			// An invalid token password was used -> log user out
 			return false;
 		} catch (PasswordlessTokenException $ex) {
 			// Token has no password
-
 			if (!is_null($this->activeUser) && !$this->activeUser->isEnabled()) {
+				$reason = [
+					'exception' => $ex,
+					'additional_message' => 'Passwordless token exception with no active or disabled user',
+				];
 				$this->tokenProvider->invalidateToken($token);
 				return false;
 			}
 
-			$dbToken->setLastCheck($now);
-			$this->tokenProvider->updateToken($dbToken);
 			return true;
 		}
 
 		// Invalidate token if the user is no longer active
 		if (!is_null($this->activeUser) && !$this->activeUser->isEnabled()) {
 			$this->tokenProvider->invalidateToken($token);
+			$reason = [
+				'additional_message' => 'Invalidate token as the user is no longer active',
+			];
 			return false;
 		}
 
 		// If the token password is no longer valid mark it as such
 		if ($this->manager->checkPassword($dbToken->getLoginName(), $pwd) === false) {
 			$this->tokenProvider->markPasswordInvalid($dbToken, $token);
+			$reason = [
+				'additional_message' => 'The token password is no longer valid and is ' . (empty($pwd) ? 'empty' : 'not empty'),
+			];
 			// User is logged out
 			return false;
 		}
 
 		$dbToken->setLastCheck($now);
+		if ($dbToken instanceof PublicKeyToken) {
+			$dbToken->setLastActivity($now);
+		}
 		$this->tokenProvider->updateToken($dbToken);
 		return true;
 	}
@@ -785,11 +826,11 @@ class Session implements IUserSession, Emitter {
 	 *
 	 * Invalidates the token if checks fail
 	 *
-	 * @param string $token
-	 * @param string $user login name
-	 * @return boolean
+	 * @param ?string $user The login name
+	 * @param bool $checkOwner Whether the token must belong to the session user
+	 * @return ?\OCP\Authentication\Token\IToken the token if it is valid, null otherwise
 	 */
-	private function validateToken($token, $user = null) {
+	private function validateToken(string $token, ?string $user = null, bool $checkOwner = false): ?\OCP\Authentication\Token\IToken {
 		try {
 			$dbToken = $this->tokenProvider->getToken($token);
 		} catch (InvalidTokenException $ex) {
@@ -798,19 +839,26 @@ class Session implements IUserSession, Emitter {
 				'user' => $user,
 				'exception' => $ex,
 			]);
-			return false;
+			return null;
 		}
 
 		if (!is_null($user) && !$this->validateTokenLoginName($user, $dbToken)) {
-			return false;
+			return null;
 		}
 
-		if (!$this->checkTokenCredentials($dbToken, $token)) {
+		if ($checkOwner && !$this->validateTokenOwner($dbToken)) {
+			return null;
+		}
+
+		$reason = [];
+		if (!$this->checkTokenCredentials($dbToken, $token, $reason)) {
 			$this->logger->warning('Session token credentials are invalid', [
 				'app' => 'core',
 				'user' => $user,
+				'token name' => $dbToken->getName(),
+				...$reason,
 			]);
-			return false;
+			return null;
 		}
 
 		// Update token scope
@@ -818,39 +866,80 @@ class Session implements IUserSession, Emitter {
 
 		$this->tokenProvider->updateTokenActivity($dbToken);
 
-		return true;
+		return $dbToken;
+	}
+
+	/**
+	 * Check if the token that keeps the session alive belongs to the user of
+	 * the session, or to the user that impersonates them
+	 */
+	private function validateTokenOwner(IToken $dbToken): bool {
+		$tokenUid = $dbToken->getUID();
+		if ($tokenUid === $this->activeUser?->getUID() || $tokenUid === $this->getImpersonatingUserID()) {
+			return true;
+		}
+
+		$this->logger->warning('Session token belongs to a different user', [
+			'app' => 'core',
+			'user' => $this->activeUser?->getUID(),
+		]);
+
+		return false;
 	}
 
 	/**
 	 * Check if login names match
 	 */
 	private function validateTokenLoginName(?string $loginName, IToken $token): bool {
-		if ($token->getLoginName() !== $loginName) {
-			// TODO: this makes it impossible to use different login names on browser and client
-			// e.g. login by e-mail 'user@example.com' on browser for generating the token will not
-			//      allow to use the client token with the login name 'user'.
-			$this->logger->error('App token login name does not match', [
-				'tokenLoginName' => $token->getLoginName(),
-				'sessionLoginName' => $loginName,
+		$tokenLoginName = mb_strtolower($token->getLoginName());
+		$givenLoginName = mb_strtolower($loginName ?? '');
+
+		if ($tokenLoginName === $givenLoginName) {
+			return true;
+		}
+
+		// Some clients percent-encode the login name before putting it into the
+		// Authorization header, so an account called "user@example.com" arrives
+		// as "user%40example.com" and no longer matches the token it was created
+		// with. Decode once and compare again before giving up.
+		// rawurldecode and not urldecode: a "+" in a login name is a literal
+		// plus sign here, not an encoded space.
+		if ($givenLoginName !== '' && mb_strtolower(rawurldecode($givenLoginName)) === $tokenLoginName) {
+			$this->logger->debug('App token login name only matched after decoding, the client percent-encodes it', [
 				'app' => 'core',
 				'user' => $token->getUID(),
 			]);
 
-			return false;
+			return true;
 		}
 
-		return true;
+		// TODO: this makes it impossible to use different login names on browser and client
+		// e.g. login by e-mail 'user@example.com' on browser for generating the token will not
+		//      allow to use the client token with the login name 'user'.
+		$this->logger->error('App token login name does not match', [
+			'tokenLoginName' => $token->getLoginName(),
+			'sessionLoginName' => $loginName,
+			'app' => 'core',
+			'user' => $token->getUID(),
+		]);
+
+		return false;
 	}
 
 	/**
 	 * Tries to login the user with auth token header
 	 *
 	 * @param IRequest $request
+	 * @param bool $allowOcmAccessToken Whether an OCM access token may log in
+	 *                                  from a Bearer header. Only the masked
+	 *                                  public share endpoints may set this.
 	 * @todo check remember me cookie
 	 * @return boolean
 	 */
-	public function tryTokenLogin(IRequest $request) {
+	public function tryTokenLogin(IRequest $request, bool $allowOcmAccessToken = false) {
+		$throttler = $this->getThrottler();
 		$authHeader = $request->getHeader('Authorization');
+		$tokenFromCookie = false;
 		if (str_starts_with($authHeader, 'Bearer ')) {
 			$token = substr($authHeader, 7);
 		} elseif ($request->getCookie($this->config->getSystemValueString('instanceid')) !== null) {
@@ -858,6 +947,7 @@ class Session implements IUserSession, Emitter {
 			// session and the request has a session cookie
 			try {
 				$token = $this->session->getId();
+				$tokenFromCookie = true;
 			} catch (SessionNotAvailableException $ex) {
 				return false;
 			}
@@ -865,24 +955,51 @@ class Session implements IUserSession, Emitter {
 			return false;
 		}
 
-		if (!$this->loginWithToken($token)) {
-			return false;
-		}
-		if (!$this->validateToken($token)) {
-			return false;
-		}
-
 		try {
 			$dbToken = $this->tokenProvider->getToken($token);
 		} catch (InvalidTokenException $e) {
-			// Can't really happen but better save than sorry
-			return true;
+			return false;
 		}
 
-		// Remember me tokens are not app_passwords
-		if ($dbToken->getRemember() === IToken::DO_NOT_REMEMBER) {
-			// Set the session variable so we know this is an app password
+		$remoteAddress = $request->getRemoteAddress();
+		$currentDelay = $throttler->sleepDelayOrThrowOnMax($remoteAddress, 'login');
+
+		if ($dbToken instanceof PublicKeyToken
+			&& $dbToken->getType() === IToken::TEMPORARY_TOKEN
+			&& !$tokenFromCookie
+			&& !($allowOcmAccessToken && $dbToken->getName() === IToken::OCM_ACCESS_TOKEN_NAME)) {
+			// Session token but from Bearer header, not allowed
+			return false;
+		}
+
+		if (!$tokenFromCookie
+			&& $request->getCookie($this->config->getSystemValueString('instanceid')) !== null
+			&& $this->session->get('app_password') !== $token) {
+			// The client chose this session, so a header login starts an empty one instead of writing into it
+			$this->session->clear();
+		}
+
+		$password = $this->getTokenLoginPassword($dbToken, $token);
+		$this->dispatcher->dispatchTyped(new BeforeUserLoggedInEvent($dbToken->getLoginName(), $password));
+		if (!$this->loginWithToken($dbToken, $password)) {
+			$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $dbToken->getUID(), $token);
+			return false;
+		}
+		if ($this->validateToken($token) === null) {
+			$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $dbToken->getUID(), $token);
+			return false;
+		}
+
+		// Set the session variable so we know this is an app password
+		if ($dbToken instanceof PublicKeyToken && $dbToken->getType() === IToken::PERMANENT_TOKEN) {
 			$this->session->set('app_password', $token);
+		} elseif ($dbToken instanceof PublicKeyToken && $dbToken->getType() === IToken::ONETIME_TOKEN) {
+			$this->tokenProvider->invalidateTokenById($dbToken->getUID(), $dbToken->getId());
+			if ($request->getPathInfo() !== '/core/getapppassword-onetime') {
+				return false;
+			}
+
+			$this->session->set('one_time_token', $token);
 		}
 
 		return true;
@@ -890,35 +1007,75 @@ class Session implements IUserSession, Emitter {
 
 	/**
 	 * perform login using the magic cookie (remember login)
-	 *
-	 * @param string $uid the username
-	 * @param string $currentToken
-	 * @param string $oldSessionId
-	 * @return bool
 	 */
-	public function loginWithCookie($uid, $currentToken, $oldSessionId) {
-		$this->session->regenerateId();
-		$this->manager->emit('\OC\User', 'preRememberedLogin', [$uid]);
+	public function loginWithCookie(string $uid, string $currentToken, string $oldSessionId): bool {
+		$this->dispatcher->dispatchTyped(new BeforeUserLoggedInWithCookieEvent($uid));
 		$user = $this->manager->get($uid);
 		if (is_null($user)) {
 			// user does not exist
 			return false;
 		}
 
-		// get stored tokens
-		$tokens = $this->config->getUserKeys($uid, 'login_token');
-		// test cookies token against stored tokens
-		if (!in_array($currentToken, $tokens, true)) {
-			$this->logger->info('Tried to log in but could not verify token', [
+		$isLegacyRememberLoginToken = false;
+		try {
+			// try to get token from 'remember_login_tokens' table
+			$rememberLoginToken = $this->getRememberLoginTokenMapper()->findByToken($currentToken);
+			if ($rememberLoginToken->uid !== $uid) {
+				$this->logger->warning('Tried to login using remember-me token from a different user', [
+					'app' => 'core',
+					'user' => $uid,
+				]);
+				return false;
+			}
+		} catch (DoesNotExistException $ex) {
+			// TODO: remove in Nextcloud 37, after adding a repair step to delete legacy 'login_token' entries from the 'preferences' table
+			// try to get token from 'preferences' table
+			$legacyRememberLoginTokens = $this->config->getUserKeys($uid, 'login_token');
+			$isLegacyRememberLoginToken = in_array($currentToken, $legacyRememberLoginTokens, true);
+			if ($isLegacyRememberLoginToken) {
+				// remove token from 'preferences' table
+				$this->config->deleteUserValue($uid, 'login_token', $currentToken);
+			} else {
+				$this->logger->info('Tried to log in but could not verify token', [
+					'app' => 'core',
+					'user' => $uid,
+				]);
+				return false;
+			}
+		}
+
+		try {
+			$oldToken = $this->tokenProvider->getToken($oldSessionId);
+		} catch (InvalidTokenException $ex) {
+			if (!$isLegacyRememberLoginToken) {
+				// remove token from 'remember_login_tokens' table
+				$this->getRememberLoginTokenMapper()->deleteByToken($currentToken);
+			}
+			$this->logger->warning('Could not find the session token to renew', [
+				'app' => 'core',
+				'user' => $uid,
+				'exception' => $ex,
+			]);
+			return false;
+		}
+
+		if ($oldToken->getUID() !== $user->getUID()) {
+			$this->logger->warning('Tried to renew a session token belonging to a different user', [
 				'app' => 'core',
 				'user' => $uid,
 			]);
 			return false;
 		}
-		// replace successfully used token with a new one
-		$this->config->deleteUserValue($uid, 'login_token', $currentToken);
-		$newToken = $this->random->generate(32);
-		$this->config->setUserValue($uid, 'login_token', $newToken, (string)$this->timeFactory->getTime());
+
+		// Only rotate the session once the cookie is known to be valid; failed attempts must not
+		// fork the session, as concurrent requests would otherwise lose its data.
+		$this->session->regenerateId();
+
+		if (!$isLegacyRememberLoginToken) {
+			$this->getRememberLoginTokenMapper()->deleteByToken($currentToken);
+		}
+		$newToken = $this->createRememberLoginToken($uid);
+
 		$this->logger->debug('Remember-me token replaced', [
 			'app' => 'core',
 			'user' => $uid,
@@ -961,7 +1118,7 @@ class Session implements IUserSession, Emitter {
 		} catch (PasswordlessTokenException $ex) {
 			// Ignore
 		}
-		$this->manager->emit('\OC\User', 'postRememberedLogin', [$user, $password]);
+		$this->dispatcher->dispatchTyped(new UserLoggedInWithCookieEvent($user, $password));
 		return true;
 	}
 
@@ -969,17 +1126,34 @@ class Session implements IUserSession, Emitter {
 	 * @param IUser $user
 	 */
 	public function createRememberMeToken(IUser $user) {
-		$token = $this->random->generate(32);
-		$this->config->setUserValue($user->getUID(), 'login_token', $token, (string)$this->timeFactory->getTime());
+		if ($this->config->getSystemValueBool('auto_logout', false)) {
+			return;
+		}
+
+		$token = $this->createRememberLoginToken($user->getUID());
 		$this->setMagicInCookie($user->getUID(), $token);
+	}
+
+	/**
+	 * Generates a new remember login token, stores it for the given user and returns the plain token
+	 */
+	private function createRememberLoginToken(string $uid): string {
+		$token = $this->random->generate(32);
+		$rememberLoginToken = new RememberLoginToken();
+		$rememberLoginToken->uid = $uid;
+		$rememberLoginToken->token = $token;
+		$this->getRememberLoginTokenMapper()->insert($rememberLoginToken);
+
+		return $token;
 	}
 
 	/**
 	 * logout the user from the session
 	 */
+	#[\Override]
 	public function logout() {
 		$user = $this->getUser();
-		$this->manager->emit('\OC\User', 'logout', [$user]);
+		$this->dispatcher->dispatchTyped(new BeforeUserLoggedOutEvent($user));
 		if ($user !== null) {
 			try {
 				$token = $this->session->getId();
@@ -998,7 +1172,23 @@ class Session implements IUserSession, Emitter {
 		$this->setToken(null);
 		$this->unsetMagicInCookie();
 		$this->session->clear();
-		$this->manager->emit('\OC\User', 'postLogout', [$user]);
+		$this->dispatcher->dispatchTyped(new UserLoggedOutEvent($user));
+	}
+
+	/**
+	 * End a session inactive for longer than session_lifetime. With remember-me cookies, only the session data is
+	 * dropped, so the remember-me login signs the user in again.
+	 */
+	public function endInactiveSession(): void {
+		$request = Server::get(IRequest::class);
+		if (!is_string($request->getCookie('nc_username'))
+			|| !is_string($request->getCookie('nc_token'))
+			|| !is_string($request->getCookie('nc_session_id'))) {
+			$this->logout();
+			return;
+		}
+		$this->setVolatileActiveUser(null);
+		$this->session->clear();
 	}
 
 	/**
@@ -1008,43 +1198,44 @@ class Session implements IUserSession, Emitter {
 	 * @param string $token
 	 */
 	public function setMagicInCookie($username, $token) {
-		$secureCookie = OC::$server->getRequest()->getServerProtocol() === 'https';
+		$secureCookie = Server::get(IRequest::class)->getServerProtocol() === 'https';
 		$webRoot = \OC::$WEBROOT;
 		if ($webRoot === '') {
 			$webRoot = '/';
 		}
+		$domain = $this->config->getSystemValueString('cookie_domain');
 
 		$maxAge = $this->config->getSystemValueInt('remember_login_cookie_lifetime', 60 * 60 * 24 * 15);
-		\OC\Http\CookieHelper::setCookie(
+		CookieHelper::setCookie(
 			'nc_username',
 			$username,
 			$maxAge,
 			$webRoot,
-			'',
+			$domain,
 			$secureCookie,
 			true,
-			\OC\Http\CookieHelper::SAMESITE_LAX
+			CookieHelper::SAMESITE_LAX
 		);
-		\OC\Http\CookieHelper::setCookie(
+		CookieHelper::setCookie(
 			'nc_token',
 			$token,
 			$maxAge,
 			$webRoot,
-			'',
+			$domain,
 			$secureCookie,
 			true,
-			\OC\Http\CookieHelper::SAMESITE_LAX
+			CookieHelper::SAMESITE_LAX
 		);
 		try {
-			\OC\Http\CookieHelper::setCookie(
+			CookieHelper::setCookie(
 				'nc_session_id',
 				$this->session->getId(),
 				$maxAge,
 				$webRoot,
-				'',
+				$domain,
 				$secureCookie,
 				true,
-				\OC\Http\CookieHelper::SAMESITE_LAX
+				CookieHelper::SAMESITE_LAX
 			);
 		} catch (SessionNotAvailableException $ex) {
 			// ignore
@@ -1052,23 +1243,39 @@ class Session implements IUserSession, Emitter {
 	}
 
 	/**
+	 * Point the remember-me cookie at the regenerated session id, so cookie
+	 * login can still find the token that was renewed along with it.
+	 */
+	public function renewMagicSessionId(string $oldSessionId): void {
+		$request = Server::get(IRequest::class);
+		$username = $request->getCookie('nc_username');
+		$token = $request->getCookie('nc_token');
+		$sessionId = $request->getCookie('nc_session_id');
+		if (!is_string($username) || !is_string($token) || $sessionId !== $oldSessionId) {
+			return;
+		}
+		$this->setMagicInCookie($username, $token);
+	}
+
+	/**
 	 * Remove cookie for "remember username"
 	 */
 	public function unsetMagicInCookie() {
 		//TODO: DI for cookies and IRequest
-		$secureCookie = OC::$server->getRequest()->getServerProtocol() === 'https';
+		$secureCookie = Server::get(IRequest::class)->getServerProtocol() === 'https';
+		$domain = $this->config->getSystemValueString('cookie_domain');
 
 		unset($_COOKIE['nc_username']); //TODO: DI
 		unset($_COOKIE['nc_token']);
 		unset($_COOKIE['nc_session_id']);
-		setcookie('nc_username', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT, '', $secureCookie, true);
-		setcookie('nc_token', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT, '', $secureCookie, true);
-		setcookie('nc_session_id', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT, '', $secureCookie, true);
+		setcookie('nc_username', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT, $domain, $secureCookie, true);
+		setcookie('nc_token', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT, $domain, $secureCookie, true);
+		setcookie('nc_session_id', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT, $domain, $secureCookie, true);
 		// old cookies might be stored under /webroot/ instead of /webroot
 		// and Firefox doesn't like it!
-		setcookie('nc_username', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT . '/', '', $secureCookie, true);
-		setcookie('nc_token', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT . '/', '', $secureCookie, true);
-		setcookie('nc_session_id', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT . '/', '', $secureCookie, true);
+		setcookie('nc_username', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT . '/', $domain, $secureCookie, true);
+		setcookie('nc_token', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT . '/', $domain, $secureCookie, true);
+		setcookie('nc_session_id', '', $this->timeFactory->getTime() - 3600, OC::$WEBROOT . '/', $domain, $secureCookie, true);
 	}
 
 	/**

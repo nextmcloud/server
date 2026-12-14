@@ -3,26 +3,10 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2021 Joas Schilling <coding@schilljs.com>
- *
- * @author Joas Schilling <coding@schilljs.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2021 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OCP\Log\Audit;
 
 use OCP\EventDispatcher\Event;
@@ -42,19 +26,29 @@ class CriticalActionPerformedEvent extends Event {
 	/** @var bool */
 	private $obfuscateParameters;
 
+	private ?string $operation;
+
 	/**
 	 * @param string $logMessage
 	 * @param array $parameters
 	 * @param bool $obfuscateParameters
+	 * @param ?string $operation Stable identifier of the action in the form `app.entity.action`, e.g. `federatedfilesharing.share.accepted`
+	 * @throws \InvalidArgumentException if $operation is not in the form `app.entity.action`
 	 * @since 22.0.0
+	 * @since 36.0.0 added the $operation parameter
 	 */
 	public function __construct(string $logMessage,
 		array $parameters = [],
-		bool $obfuscateParameters = false) {
+		bool $obfuscateParameters = false,
+		?string $operation = null) {
 		parent::__construct();
+		if ($operation !== null && !preg_match('/^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/', $operation)) {
+			throw new \InvalidArgumentException('Operation "' . $operation . '" is not in the form app.entity.action');
+		}
 		$this->logMessage = $logMessage;
 		$this->parameters = $parameters;
 		$this->obfuscateParameters = $obfuscateParameters;
+		$this->operation = $operation;
 	}
 
 	/**
@@ -79,5 +73,12 @@ class CriticalActionPerformedEvent extends Event {
 	 */
 	public function getObfuscateParameters(): bool {
 		return $this->obfuscateParameters;
+	}
+
+	/**
+	 * @since 36.0.0
+	 */
+	public function getOperation(): ?string {
+		return $this->operation;
 	}
 }

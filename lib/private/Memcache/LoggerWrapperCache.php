@@ -2,25 +2,8 @@
 
 declare(strict_types = 1);
 /**
- * @copyright 2022 Carl Schwan <carl@carlschwan.eu>
- *
- * @author Carl Schwan <carl@carlschwan.eu>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2022 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace OC\Memcache;
@@ -31,33 +14,24 @@ use OCP\IMemcacheTTL;
  * Cache wrapper that logs the cache operation in a log file
  */
 class LoggerWrapperCache extends Cache implements IMemcacheTTL {
-	/** @var Redis */
-	protected $wrappedCache;
-
-	/** @var string $logFile */
-	private $logFile;
-
-	/** @var string $prefix */
-	protected $prefix;
-
-	public function __construct(Redis $wrappedCache, string $logFile) {
+	public function __construct(
+		protected Redis $wrappedCache,
+		private string $logFile,
+	) {
 		parent::__construct($wrappedCache->getPrefix());
-		$this->wrappedCache = $wrappedCache;
-		$this->logFile = $logFile;
 	}
 
-	/**
-	 * @return string Prefix used for caching purposes
-	 */
-	public function getPrefix() {
+	#[\Override]
+	public function getPrefix(): string {
 		return $this->prefix;
 	}
 
-	protected function getNameSpace() {
+	protected function getNameSpace(): string {
 		return $this->prefix;
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function get($key) {
 		file_put_contents(
 			$this->logFile,
@@ -68,6 +42,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function set($key, $value, $ttl = 0) {
 		file_put_contents(
 			$this->logFile,
@@ -75,10 +50,11 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 			FILE_APPEND
 		);
 
-		return $this->wrappedCache->set($key, $value, $$ttl);
+		return $this->wrappedCache->set($key, $value, $ttl);
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function hasKey($key) {
 		file_put_contents(
 			$this->logFile,
@@ -90,6 +66,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function remove($key) {
 		file_put_contents(
 			$this->logFile,
@@ -101,6 +78,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function clear($prefix = '') {
 		file_put_contents(
 			$this->logFile,
@@ -112,6 +90,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function add($key, $value, $ttl = 0) {
 		file_put_contents(
 			$this->logFile,
@@ -123,6 +102,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function inc($key, $step = 1) {
 		file_put_contents(
 			$this->logFile,
@@ -134,6 +114,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function dec($key, $step = 1) {
 		file_put_contents(
 			$this->logFile,
@@ -145,6 +126,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function cas($key, $old, $new) {
 		file_put_contents(
 			$this->logFile,
@@ -156,6 +138,7 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
 	public function cad($key, $old) {
 		file_put_contents(
 			$this->logFile,
@@ -167,18 +150,34 @@ class LoggerWrapperCache extends Cache implements IMemcacheTTL {
 	}
 
 	/** @inheritDoc */
+	#[\Override]
+	public function ncad(string $key, mixed $old): bool {
+		file_put_contents(
+			$this->logFile,
+			$this->getNameSpace() . '::ncad::' . $key . "\n",
+			FILE_APPEND
+		);
+
+		return $this->wrappedCache->ncad($key, $old);
+	}
+
+	/** @inheritDoc */
+	#[\Override]
 	public function setTTL(string $key, int $ttl) {
 		$this->wrappedCache->setTTL($key, $ttl);
 	}
 
+	#[\Override]
 	public function getTTL(string $key): int|false {
 		return $this->wrappedCache->getTTL($key);
 	}
 
+	#[\Override]
 	public function compareSetTTL(string $key, mixed $value, int $ttl): bool {
 		return $this->wrappedCache->compareSetTTL($key, $value, $ttl);
 	}
 
+	#[\Override]
 	public static function isAvailable(): bool {
 		return true;
 	}

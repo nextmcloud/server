@@ -3,31 +3,16 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2023 Joas Schilling <coding@schilljs.com>
- *
- * @author Joas Schilling <coding@schilljs.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\Security\Bruteforce\Backend;
 
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\ICache;
 use OCP\ICacheFactory;
+use Psr\Log\LoggerInterface;
 
 class MemoryCacheBackend implements IBackend {
 	private ICache $cache;
@@ -35,8 +20,9 @@ class MemoryCacheBackend implements IBackend {
 	public function __construct(
 		ICacheFactory $cacheFactory,
 		private ITimeFactory $timeFactory,
+		private readonly LoggerInterface $logger,
 	) {
-		$this->cache = $cacheFactory->createDistributed(__CLASS__);
+		$this->cache = $cacheFactory->createDistributed(self::class);
 	}
 
 	private function hash(
@@ -46,7 +32,12 @@ class MemoryCacheBackend implements IBackend {
 			return null;
 		}
 		if (!is_string($data)) {
-			$data = json_encode($data);
+			try {
+				$data = json_encode($data, JSON_THROW_ON_ERROR);
+			} catch (\JsonException $e) {
+				$this->logger->info('Invalid metadata passed to bruteforce backend', ['exception' => $e]);
+				$data = 'INVALID';
+			}
 		}
 		return hash('sha1', $data);
 	}
@@ -68,6 +59,7 @@ class MemoryCacheBackend implements IBackend {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getAttempts(
 		string $ipSubnet,
 		int $maxAgeTimestamp,
@@ -97,6 +89,7 @@ class MemoryCacheBackend implements IBackend {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function resetAttempts(
 		string $ipSubnet,
 		?string $action = null,
@@ -133,6 +126,7 @@ class MemoryCacheBackend implements IBackend {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function registerAttempt(
 		string $ip,
 		string $ipSubnet,
@@ -154,7 +148,7 @@ class MemoryCacheBackend implements IBackend {
 		$existingAttempts = array_values($existingAttempts);
 
 		// Store the new attempt
-		$existingAttempts[] = $timestamp . '#' . $this->hash($action) . '#' .  $this->hash($metadata);
+		$existingAttempts[] = $timestamp . '#' . $this->hash($action) . '#' . $this->hash($metadata);
 
 		$this->cache->set($identifier, json_encode($existingAttempts), 12 * 3600);
 	}

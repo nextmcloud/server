@@ -3,135 +3,493 @@
 declare(strict_types=1);
 
 /**
- * @copyright 2023, Maxence Lange <maxence@artificial-owl.com>
- *
- * @author Maxence Lange <maxence@artificial-owl.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace OC\OCM;
 
+use Exception;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
 use JsonException;
+use OC\Core\AppInfo\ConfigLexicon;
+use OC\OCM\Model\OCMProvider;
+use OCP\AppFramework\Attribute\Consumable;
 use OCP\AppFramework\Http;
+use OCP\EventDispatcher\IEventDispatcher;
+use OCP\Federation\ICloudIdManager;
+use OCP\Http\Client\IClient;
 use OCP\Http\Client\IClientService;
+use OCP\Http\Client\IResponse;
+use OCP\IAppConfig;
 use OCP\ICache;
 use OCP\ICacheFactory;
 use OCP\IConfig;
+use OCP\IURLGenerator;
+use OCP\OCM\Events\LocalOCMDiscoveryEvent;
+use OCP\OCM\Events\ResourceTypeRegisterEvent;
+use OCP\OCM\Exceptions\OCMCapabilityException;
 use OCP\OCM\Exceptions\OCMProviderException;
+use OCP\OCM\Exceptions\OCMRequestException;
 use OCP\OCM\IOCMDiscoveryService;
 use OCP\OCM\IOCMProvider;
+use OCP\Security\Signature\Exceptions\IdentityNotFoundException;
+use OCP\Security\Signature\Exceptions\IncomingRequestException;
+use OCP\Security\Signature\Exceptions\SignatoryException;
+use OCP\Security\Signature\Exceptions\SignatoryNotFoundException;
+use OCP\Security\Signature\Exceptions\SignatureException;
+use OCP\Security\Signature\Exceptions\SignatureNotFoundException;
+use OCP\Security\Signature\IIncomingSignedRequest;
+use OCP\Security\Signature\ISignatureManager;
 use Psr\Log\LoggerInterface;
 
 /**
  * @since 28.0.0
  */
-class OCMDiscoveryService implements IOCMDiscoveryService {
+#[Consumable(since: '28.0.0')]
+final class OCMDiscoveryService implements IOCMDiscoveryService {
 	private ICache $cache;
-	private array $supportedAPIVersion =
-		[
-			'1.0-proposal1',
-			'1.0',
-			'1.1'
-		];
+	public const string API_VERSION = '1.1.2';
+	/** Largest remote discovery document accepted (bytes), as it is cached. */
+	private const int MAX_DISCOVERY_SIZE = 64 * 1024;
+	private ?IOCMProvider $localProvider = null;
+	/** @var array<string, IOCMProvider> */
+	private array $remoteProviders = [];
 
 	public function __construct(
 		ICacheFactory $cacheFactory,
 		private IClientService $clientService,
-		private IConfig $config,
-		private IOCMProvider $provider,
+		private IEventDispatcher $eventDispatcher,
+		protected IConfig $config,
+		private IAppConfig $appConfig,
+		private IURLGenerator $urlGenerator,
+		private readonly ISignatureManager $signatureManager,
+		private readonly OCMSignatoryManager $signatoryManager,
+		private readonly ICloudIdManager $cloudIdManager,
 		private LoggerInterface $logger,
 	) {
 		$this->cache = $cacheFactory->createDistributed('ocm-discovery');
 	}
 
-
 	/**
-	 * @param string $remote
-	 * @param bool $skipCache
+	 * @inheritDoc
+	 *
+	 * @param string $remote address of the remote provider
+	 * @param bool $skipCache ignore cache, refresh data
 	 *
 	 * @return IOCMProvider
-	 * @throws OCMProviderException
+	 * @throws OCMProviderException if no valid discovery data can be returned
+	 * @since 28.0.0
 	 */
+	#[\Override]
 	public function discover(string $remote, bool $skipCache = false): IOCMProvider {
 		$remote = rtrim($remote, '/');
+		if (!str_starts_with($remote, 'http://') && !str_starts_with($remote, 'https://')) {
+			// if scheme not specified, we test both;
+			try {
+				return $this->discover('https://' . $remote, $skipCache);
+			} catch (OCMProviderException|ConnectException) {
+				return $this->discover('http://' . $remote, $skipCache);
+			}
+		}
+
+		if (array_key_exists($remote, $this->remoteProviders)) {
+
+			return $this->remoteProviders[$remote];
+		}
+
+		$provider = new OCMProvider();
 
 		if (!$skipCache) {
-			try {
-				$this->provider->import(json_decode($this->cache->get($remote) ?? '', true, 8, JSON_THROW_ON_ERROR) ?? []);
-				if ($this->supportedAPIVersion($this->provider->getApiVersion())) {
-					return $this->provider; // if cache looks valid, we use it
+			$cached = $this->cache->get($remote);
+			if ($cached === false) {
+				throw new OCMProviderException('Previous discovery failed.');
+			}
+
+			if ($cached !== null) {
+				try {
+					$provider->import(json_decode($cached, true, 8, JSON_THROW_ON_ERROR) ?? []);
+					$this->remoteProviders[$remote] = $provider;
+					return $provider;
+				} catch (JsonException|OCMProviderException $e) {
+					$this->logger->warning('cache issue on ocm discovery', ['exception' => $e]);
 				}
-			} catch (JsonException|OCMProviderException $e) {
-				// we ignore cache on issues
 			}
 		}
 
 		$client = $this->clientService->newClient();
 		try {
-			$response = $client->get(
-				$remote . '/ocm-provider/',
-				[
-					'timeout' => 10,
-					'verify' => !$this->config->getSystemValueBool('sharing.federation.allowSelfSignedCertificates'),
-					'connect_timeout' => 10,
-				]
-			);
-
-			if ($response->getStatusCode() === Http::STATUS_OK) {
-				$body = $response->getBody();
-				// update provider with data returned by the request
-				$this->provider->import(json_decode($body, true, 8, JSON_THROW_ON_ERROR) ?? []);
-				$this->cache->set($remote, $body, 60 * 60 * 24);
+			$options = [
+				'timeout' => 10,
+				'connect_timeout' => 10,
+			];
+			if ($this->config->getSystemValueBool('sharing.federation.allowSelfSignedCertificates') === true) {
+				$options['verify'] = false;
 			}
-		} catch (JsonException|OCMProviderException $e) {
-			throw new OCMProviderException('data returned by remote seems invalid - ' . ($body ?? ''));
+			$urls = [
+				$remote . '/.well-known/ocm',
+				$remote . '/ocm-provider',
+			];
+
+			foreach ($urls as $url) {
+				$exception = null;
+				$body = null;
+				$status = null;
+				try {
+					$response = $client->get($url, $options);
+					if ($response->getStatusCode() === Http::STATUS_OK) {
+						$responseBody = (string)$response->getBody();
+						if (strlen($responseBody) > self::MAX_DISCOVERY_SIZE) {
+							throw new OCMProviderException('discovery document too large');
+						}
+						$body = $responseBody;
+						$status = $response->getStatusCode();
+						// update provider with data returned by the request
+						$provider->import(json_decode($body, true, 8, JSON_THROW_ON_ERROR) ?? []);
+						$this->cache->set($remote, $body, 60 * 60 * 24);
+						$this->remoteProviders[$remote] = $provider;
+						return $provider;
+					}
+				} catch (\Exception $e) {
+					$this->logger->debug("Tried unsuccesfully to do discovery at: {$url}", [
+						'exception' => $e,
+						'remote' => $remote
+					]);
+					// We want to throw only the last exception
+					$exception = $e;
+					continue;
+				}
+			}
+			if ($exception) {
+				throw $exception;
+			}
+
+			throw new OCMProviderException('invalid remote ocm endpoint');
+		} catch (JsonException|OCMProviderException) {
+			$this->cache->set($remote, false, 5 * 60);
+			throw new OCMProviderException('data returned by remote seems invalid - status: ' . ($status ?? '') . ' - body: ' . ($body ?? ''));
 		} catch (\Exception $e) {
+			$this->cache->set($remote, false, 5 * 60);
 			$this->logger->warning('error while discovering ocm provider', [
 				'exception' => $e,
 				'remote' => $remote
 			]);
 			throw new OCMProviderException('error while requesting remote ocm provider');
 		}
-
-		if (!$this->supportedAPIVersion($this->provider->getApiVersion())) {
-			throw new OCMProviderException('API version not supported');
-		}
-
-		return $this->provider;
 	}
 
 	/**
-	 * Check the version from remote is supported.
-	 * The minor version of the API will be ignored:
-	 *    1.0.1 is identified as 1.0
+	 * @inheritDoc
 	 *
-	 * @param string $version
+	 * @param bool $fullDetails complete details, including public keys.
+	 *                          Set to FALSE for client (capabilities) purpose.
 	 *
-	 * @return bool
+	 * @return IOCMProvider
+	 * @since 33.0.0
 	 */
-	private function supportedAPIVersion(string $version): bool {
-		$dot1 = strpos($version, '.');
-		$dot2 = strpos($version, '.', $dot1 + 1);
-
-		if ($dot2 > 0) {
-			$version = substr($version, 0, $dot2);
+	#[\Override]
+	public function getLocalOCMProvider(bool $fullDetails = true): IOCMProvider {
+		if ($this->localProvider !== null) {
+			return $this->localProvider;
 		}
 
-		return (in_array($version, $this->supportedAPIVersion));
+		$provider = new OCMProvider('Nextcloud ' . $this->config->getSystemValue('version'));
+		if (!$this->appConfig->getValueBool('core', ConfigLexicon::OCM_DISCOVERY_ENABLED)) {
+			return $provider;
+		}
+
+		$url = $this->urlGenerator->linkToRouteAbsolute('cloud_federation_api.requesthandlercontroller.addShare');
+		$tokenUrl = $this->urlGenerator->linkToRouteAbsolute('cloud_federation_api.Token.accessToken');
+		$pos = strrpos($url, '/');
+		if ($pos === false) {
+			$this->logger->debug('generated route should contain a slash character');
+			return $provider;
+		}
+
+		$signingEnabled = !$this->appConfig->getValueBool('core', OCMSignatoryManager::APPCONFIG_SIGN_DISABLED, lazy: true);
+
+		$provider->setEnabled(true);
+		$provider->setApiVersion(self::API_VERSION);
+		$provider->setEndPoint(substr($url, 0, $pos));
+		$provider->setCapabilities(['notifications', 'shares', 'exchange-token', 'protocol-object']);
+		$provider->setTokenEndPoint($tokenUrl);
+		if ($signingEnabled) {
+			try {
+				// http-sig advertisement requires a jwksUri
+				$provider->setJwksUri($this->signatoryManager->getLocalJwksUri());
+				$provider->setCapabilities(['http-sig']);
+			} catch (IdentityNotFoundException $e) {
+				$this->logger->warning('cannot build local jwksUri, http-sig capability not advertised', ['exception' => $e]);
+			}
+		}
+
+		$resource = $provider->createNewResourceType();
+		$resource->setName('file')
+			->setShareTypes(['user', 'group'])
+			->setProtocols(['webdav' => '/public.php/webdav/']);
+		$provider->addResourceType($resource);
+
+		if ($fullDetails) {
+			try {
+				if ($signingEnabled) {
+					/**
+					 * @experimental 31.0.0
+					 * @psalm-suppress UndefinedInterfaceMethod
+					 */
+					$provider->setSignatory($this->signatoryManager->getLocalSignatory());
+				} else {
+					$this->logger->debug('ocm public key feature disabled');
+				}
+			} catch (SignatoryException|IdentityNotFoundException $e) {
+				$this->logger->warning('cannot generate local signatory', ['exception' => $e]);
+			}
+		}
+
+		$event = new LocalOCMDiscoveryEvent($provider);
+		$this->eventDispatcher->dispatchTyped($event);
+
+		// deprecated since 33.0.0
+		$event = new ResourceTypeRegisterEvent($provider);
+		$this->eventDispatcher->dispatchTyped($event);
+
+		$apiVersion = $this->config->getSystemValueString('sharing.federation.ocm.apiVersion');
+		if ($apiVersion !== '') {
+			$provider->setApiVersion($apiVersion);
+			$provider->removeVersion();
+		}
+		if ($this->config->getSystemValueBool('sharing.federation.ocm.removePublicKey')) {
+			$provider->removePublicKey();
+		}
+
+		$this->localProvider = $provider;
+		return $provider;
+	}
+
+	/**
+	 * @inheritDoc
+	 *
+	 * @return IIncomingSignedRequest|null null if remote does not (and never did) support signed request
+	 * @throws IncomingRequestException
+	 * @since 33.0.0
+	 */
+	#[\Override]
+	public function getIncomingSignedRequest(?string $ocmAddress = null): ?IIncomingSignedRequest {
+		$origin = $ocmAddress !== null ? $this->getHostFromOcmAddress($ocmAddress) : null;
+		try {
+			$signedRequest = $this->signatureManager->getIncomingSignedRequest($this->signatoryManager, null, $origin);
+			$this->logger->debug('signed request available', ['signedRequest' => $signedRequest]);
+			return $signedRequest;
+		} catch (SignatureNotFoundException|SignatoryNotFoundException $e) {
+			$this->logger->debug('remote does not support signed request', ['exception' => $e]);
+			// remote does not support signed request.
+			// currently we still accept unsigned request until lazy appconfig
+			// core.enforce_signed_ocm_request is set to true (default: false)
+			if ($this->appConfig->getValueBool('core', OCMSignatoryManager::APPCONFIG_SIGN_ENFORCED, lazy: true)) {
+				$this->logger->notice('ignored unsigned request', ['exception' => $e]);
+				throw new IncomingRequestException('Unsigned request');
+			}
+		} catch (SignatureException $e) {
+			$this->logger->warning('wrongly signed request', ['exception' => $e]);
+			throw new IncomingRequestException('Invalid signature');
+		}
+		return null;
+	}
+
+	/**
+	 * @inheritDoc
+	 *
+	 * @throws IncomingRequestException
+	 * @since 36.0.0
+	 */
+	#[\Override]
+	public function getIncomingSignedRequestFromDomain(string $senderDomain): IIncomingSignedRequest {
+		try {
+			$origin = $this->signatureManager->extractIdentityFromUri('https://' . $senderDomain);
+			$signedRequest = $this->signatureManager->getIncomingSignedRequest($this->signatoryManager, null, $origin);
+		} catch (IdentityNotFoundException $e) {
+			throw new IncomingRequestException('invalid sender domain: ' . $senderDomain, previous: $e);
+		} catch (SignatureNotFoundException|SignatoryNotFoundException $e) {
+			$this->logger->debug('remote does not support signed request', ['exception' => $e]);
+			// as per OCM spec, sender should make HTTP request using httpsig
+			throw new IncomingRequestException('Unsigned request', previous: $e);
+		} catch (SignatureException $e) {
+			$this->logger->warning('wrongly signed request', ['exception' => $e]);
+			throw new IncomingRequestException('Invalid signature');
+		}
+
+		if ($signedRequest->getOrigin() !== $origin) {
+			throw new IncomingRequestException(
+				'sender domain ' . $origin . ' does not match signed origin ' . $signedRequest->getOrigin()
+			);
+		}
+
+		return $signedRequest;
+	}
+
+	/**
+	 * @inheritDoc
+	 *
+	 * @since 35.0.0
+	 */
+	#[\Override]
+	public function confirmRequestOrigin(?string $signedOrigin, string $ocmAddress): void {
+		if ($this->appConfig->getValueBool('core', OCMSignatoryManager::APPCONFIG_SIGN_DISABLED, lazy: true)) {
+			return;
+		}
+
+		$instance = $this->getHostFromOcmAddress($ocmAddress);
+
+		if ($signedOrigin === null) {
+			try {
+				$this->signatureManager->getSignatory($instance);
+			} catch (SignatoryNotFoundException) {
+				return;
+			}
+			throw new IncomingRequestException('instance is supposed to sign its request');
+		}
+
+		if ($instance !== $signedOrigin) {
+			throw new IncomingRequestException(
+				'claimed origin ' . $instance . ' does not match signed origin ' . $signedOrigin
+			);
+		}
+	}
+
+	/**
+	 * Extract the signer origin (host) from an OCM address (`user@host`).
+	 *
+	 * @param string $entry OCM address in `user@host` or `user@https://host` form
+	 * @return string the host (with port) of the OCM address
+	 * @throws IncomingRequestException on malformed address or unresolvable host
+	 */
+	private function getHostFromOcmAddress(string $entry): string {
+		try {
+			$cloudId = $this->cloudIdManager->resolveCloudId(trim($entry, '@'));
+			return $this->signatureManager->extractIdentityFromUri($cloudId->getRemote());
+		} catch (\InvalidArgumentException $e) {
+			throw new IncomingRequestException('invalid OCM address: ' . $entry, previous: $e);
+		} catch (IdentityNotFoundException $e) {
+			throw new IncomingRequestException('invalid host within OCM address: ' . $entry, previous: $e);
+		}
+	}
+
+	/**
+	 * @inheritDoc
+	 *
+	 * @param string|null $capability when not NULL, method will throw
+	 *                                {@see OCMCapabilityException}
+	 *                                if remote does not support the capability
+	 * @param string $remote remote ocm cloud id
+	 * @param string $ocmSubPath path to reach, complementing the ocm endpoint extracted
+	 *                           from remote discovery data
+	 * @param array|null $payload payload attached to the request
+	 * @param string $method method to use ('get', 'post', 'put', 'delete')
+	 * @param IClient|null $client NULL to use default {@see IClient}
+	 * @param array|null $options options related to IClient
+	 * @param bool $signed FALSE to not auth the request
+	 *
+	 * @throws OCMCapabilityException if remote does not support $capability
+	 * @throws OCMProviderException if remote ocm provider is disabled or invalid data returned
+	 * @throws RequestException on network issue or remote returns 4xx and 5xx status code
+	 * @throws OCMRequestException on internal issue
+	 * @since 33.0.0
+	 */
+	#[\Override]
+	public function requestRemoteOcmEndpoint(
+		?string $capability,
+		string $remote,
+		string $ocmSubPath,
+		?array $payload = null,
+		string $method = 'get',
+		?IClient $client = null,
+		?array $options = null,
+		bool $signed = true,
+	): IResponse {
+		$ocmProvider = $this->discover($remote);
+		if (!$ocmProvider->isEnabled()) {
+			throw new OCMProviderException('remote ocm provider is disabled');
+		}
+
+		if ($capability !== null && !$ocmProvider->hasCapability($capability)) {
+			throw new OCMCapabilityException(sprintf('remote does not support %s', $capability));
+		}
+
+		$uri = $ocmProvider->getEndPoint() . '/' . ltrim($ocmSubPath, '/');
+		$client = $client ?? $this->clientService->newClient();
+
+		try {
+			$body = json_encode($payload ?? [], JSON_THROW_ON_ERROR);
+		} catch (JsonException $e) {
+			$this->logger->warning('payload could not be converted to JSON', ['exception' => $e]);
+			throw new OCMRequestException('ocm payload issue');
+		}
+
+		try {
+			$options = $options ?? [];
+			return match (strtolower($method)) {
+				'get' => $client->get($uri, $this->prepareOcmPayload($uri, 'get', $options, $body, $signed)),
+				'post' => $client->post($uri, $this->prepareOcmPayload($uri, 'post', $options, $body, $signed)),
+				'put' => $client->put($uri, $this->prepareOcmPayload($uri, 'put', $options, $body, $signed)),
+				'delete' => $client->delete($uri, $this->prepareOcmPayload($uri, 'delete', $options, $body, $signed)),
+				default => throw new OCMRequestException('unknown method'),
+			};
+		} catch (OCMRequestException|RequestException $e) {
+			throw $e;
+		} catch (Exception $e) {
+			$this->logger->warning('error while requesting remote ocm endpoint', ['exception' => $e]);
+			throw new OCMProviderException('error while requesting remote endpoint');
+		}
+	}
+
+	/**
+	 * Sign the outgoing payload using the scheme the remote advertises
+	 * (RFC 9421 if `http-sig`, else cavage if a `publicKey` is present).
+	 * APPCONFIG_SIGN_ENFORCED / APPCONFIG_SIGN_DISABLED still apply.
+	 *
+	 * @throws OCMProviderException
+	 */
+	private function prepareOcmPayload(string $uri, string $method, array $options, string $payload, bool $signed): array {
+		$payload = array_merge($this->generateRequestOptions($options), ['body' => $payload]);
+		if (!$signed) {
+			return $payload;
+		}
+
+		$origin = $this->signatureManager->extractIdentityFromUri($uri);
+		$ocmProvider = $this->discover($origin);
+
+		$useRfc9421 = $ocmProvider->hasCapability('http-sig');
+		$hasPublicKey = $this->signatoryManager->getRemoteSignatory($origin) !== null;
+
+		if (!$useRfc9421 && !$hasPublicKey
+			&& $this->appConfig->getValueBool('core', OCMSignatoryManager::APPCONFIG_SIGN_ENFORCED, lazy: true)) {
+			throw new OCMProviderException('remote endpoint does not support signed request');
+		}
+
+		if ($this->appConfig->getValueBool('core', OCMSignatoryManager::APPCONFIG_SIGN_DISABLED, lazy: true)) {
+			return $payload;
+		}
+
+		$signatoryManager = $useRfc9421
+			? new Rfc9421SignatoryManager($this->signatoryManager)
+			: $this->signatoryManager;
+
+		return $this->signatureManager->signOutgoingRequestIClientPayload(
+			$signatoryManager,
+			$payload,
+			$method,
+			$uri,
+		);
+	}
+
+	private function generateRequestOptions(array $options): array {
+		return array_merge(
+			[
+				'headers' => ['content-type' => 'application/json'],
+				'timeout' => 5,
+				'connect_timeout' => 5,
+			],
+			$options
+		);
 	}
 }

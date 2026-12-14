@@ -1,77 +1,39 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Robin Appelman <robin@icewind.nl>
- * @author Semih Serhat Karakaya <karakayasemi@itu.edu.tr>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC\Files\Config;
 
 use OC\Files\Filesystem;
 use OCP\Files\Config\ICachedMountInfo;
+use OCP\Files\IRootFolder;
 use OCP\Files\Node;
 use OCP\IUser;
+use OCP\Server;
 
 class CachedMountInfo implements ICachedMountInfo {
-	protected IUser $user;
-	protected int $storageId;
-	protected int $rootId;
-	protected string $mountPoint;
-	protected ?int $mountId;
-	protected string $rootInternalPath;
-	protected string $mountProvider;
 	protected string $key;
 
-	/**
-	 * CachedMountInfo constructor.
-	 *
-	 * @param IUser $user
-	 * @param int $storageId
-	 * @param int $rootId
-	 * @param string $mountPoint
-	 * @param int|null $mountId
-	 * @param string $rootInternalPath
-	 */
 	public function __construct(
-		IUser $user,
-		int $storageId,
-		int $rootId,
-		string $mountPoint,
-		string $mountProvider,
-		int $mountId = null,
-		string $rootInternalPath = ''
+		protected IUser $user,
+		protected int $storageId,
+		protected int $rootId,
+		protected string $mountPoint,
+		protected string $mountProvider,
+		protected ?int $mountId = null,
+		protected string $rootInternalPath = '',
 	) {
-		$this->user = $user;
-		$this->storageId = $storageId;
-		$this->rootId = $rootId;
-		$this->mountPoint = $mountPoint;
-		$this->mountId = $mountId;
-		$this->rootInternalPath = $rootInternalPath;
-		if (strlen($mountProvider) > 128) {
-			throw new \Exception("Mount provider $mountProvider name exceeds the limit of 128 characters");
+		if (strlen($this->mountProvider) > 128) {
+			throw new \Exception("Mount provider $this->mountProvider name exceeds the limit of 128 characters");
 		}
-		$this->mountProvider = $mountProvider;
-		$this->key = $rootId . '::' . $mountPoint;
+		$this->key = $this->rootId . '::' . $this->mountPoint;
 	}
 
-	/**
-	 * @return IUser
-	 */
+	#[\Override]
 	public function getUser(): IUser {
 		return $this->user;
 	}
@@ -79,6 +41,7 @@ class CachedMountInfo implements ICachedMountInfo {
 	/**
 	 * @return int the numeric storage id of the mount
 	 */
+	#[\Override]
 	public function getStorageId(): int {
 		return $this->storageId;
 	}
@@ -86,6 +49,7 @@ class CachedMountInfo implements ICachedMountInfo {
 	/**
 	 * @return int the fileid of the root of the mount
 	 */
+	#[\Override]
 	public function getRootId(): int {
 		return $this->rootId;
 	}
@@ -93,21 +57,18 @@ class CachedMountInfo implements ICachedMountInfo {
 	/**
 	 * @return Node|null the root node of the mount
 	 */
+	#[\Override]
 	public function getMountPointNode(): ?Node {
 		// TODO injection etc
 		Filesystem::initMountPoints($this->getUser()->getUID());
-		$userNode = \OC::$server->getUserFolder($this->getUser()->getUID());
-		$nodes = $userNode->getParent()->getById($this->getRootId());
-		if (count($nodes) > 0) {
-			return $nodes[0];
-		} else {
-			return null;
-		}
+		$userFolder = Server::get(IRootFolder::class)->getUserFolder($this->getUser()->getUID());
+		return $userFolder->getParent()->getFirstNodeById($this->getRootId());
 	}
 
 	/**
 	 * @return string the mount point of the mount for the user
 	 */
+	#[\Override]
 	public function getMountPoint(): string {
 		return $this->mountPoint;
 	}
@@ -118,6 +79,7 @@ class CachedMountInfo implements ICachedMountInfo {
 	 * @return int|null mount id or null if not applicable
 	 * @since 9.1.0
 	 */
+	#[\Override]
 	public function getMountId(): ?int {
 		return $this->mountId;
 	}
@@ -127,14 +89,17 @@ class CachedMountInfo implements ICachedMountInfo {
 	 *
 	 * @return string
 	 */
+	#[\Override]
 	public function getRootInternalPath(): string {
 		return $this->rootInternalPath;
 	}
 
+	#[\Override]
 	public function getMountProvider(): string {
 		return $this->mountProvider;
 	}
 
+	#[\Override]
 	public function getKey(): string {
 		return $this->key;
 	}

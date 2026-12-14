@@ -1,26 +1,11 @@
 <?php
 
+declare(strict_types=1);
+
 /**
- * ownCloud - App Framework
- *
- * @author Bernhard Posselt
- * @author Morris Jobke
- * @copyright 2012 Bernhard Posselt <dev@bernhard-posselt.com>
- * @copyright 2013 Morris Jobke <morris.jobke@gmail.com>
- *
- * This library is free software; you can redistribute it and/or
- * modify it under the terms of the GNU AFFERO GENERAL PUBLIC LICENSE
- * License as published by the Free Software Foundation; either
- * version 3 of the License, or any later version.
- *
- * This library is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU AFFERO GENERAL PUBLIC LICENSE for more details.
- *
- * You should have received a copy of the GNU Affero General Public
- * License along with this library.  If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace Test\AppFramework\DependencyInjection;
@@ -30,52 +15,55 @@ use OC\AppFramework\Bootstrap\MiddlewareRegistration;
 use OC\AppFramework\Bootstrap\RegistrationContext;
 use OC\AppFramework\DependencyInjection\DIContainer;
 use OC\AppFramework\Http\Request;
+use OC\AppFramework\Middleware\AdditionalScriptsMiddleware;
+use OC\AppFramework\Middleware\Security\PasswordConfirmationMiddleware;
+use OC\AppFramework\Middleware\Security\RateLimitingMiddleware;
 use OC\AppFramework\Middleware\Security\SecurityMiddleware;
+use OC\AppFramework\Middleware\Security\TokenScopeMiddleware;
 use OCP\AppFramework\Middleware;
-use OCP\AppFramework\QueryException;
 use OCP\IConfig;
 use OCP\IRequestId;
+use PHPUnit\Framework\MockObject\MockObject;
+use Psr\Container\ContainerExceptionInterface;
 
-/**
- * @group DB
- */
+#[\PHPUnit\Framework\Attributes\Group('DB')]
 class DIContainerTest extends \Test\TestCase {
-	/** @var DIContainer|\PHPUnit\Framework\MockObject\MockObject */
-	private $container;
+	private DIContainer&MockObject $container;
 
+	#[\Override]
 	protected function setUp(): void {
 		parent::setUp();
 		$this->container = $this->getMockBuilder(DIContainer::class)
-			->setMethods(['isAdminUser'])
+			->onlyMethods([])
 			->setConstructorArgs(['name'])
 			->getMock();
 	}
 
-
-	public function testProvidesRequest() {
-		$this->assertTrue(isset($this->container['Request']));
+	public function testProvidesRequest(): void {
+		$this->assertTrue($this->container->has('Request'));
 	}
 
-	public function testProvidesMiddlewareDispatcher() {
-		$this->assertTrue(isset($this->container['MiddlewareDispatcher']));
+	public function testProvidesMiddlewareDispatcher(): void {
+		$this->assertTrue($this->container->has('MiddlewareDispatcher'));
 	}
 
-	public function testProvidesAppName() {
-		$this->assertTrue(isset($this->container['AppName']));
+	public function testProvidesAppName(): void {
+		$this->assertTrue($this->container->has('AppName'));
+		$this->assertTrue($this->container->has('appName'));
 	}
 
-
-	public function testAppNameIsSetCorrectly() {
-		$this->assertEquals('name', $this->container['AppName']);
+	public function testAppNameIsSetCorrectly(): void {
+		$this->assertEquals('name', $this->container->get('AppName'));
+		$this->assertEquals('name', $this->container->get('appName'));
 	}
 
-	public function testMiddlewareDispatcherIncludesSecurityMiddleware() {
-		$this->container['Request'] = new Request(
+	public function testMiddlewareDispatcherIncludesSecurityMiddleware(): void {
+		$this->container->registerService('Request', fn () => new Request(
 			['method' => 'GET'],
 			$this->createMock(IRequestId::class),
 			$this->createMock(IConfig::class)
-		);
-		$dispatcher = $this->container['MiddlewareDispatcher'];
+		));
+		$dispatcher = $this->container->get('MiddlewareDispatcher');
 		$middlewares = $dispatcher->getMiddlewares();
 
 		$found = false;
@@ -88,31 +76,61 @@ class DIContainerTest extends \Test\TestCase {
 		$this->assertTrue($found);
 	}
 
+	public function testTokenScopeMiddlewareRefusesPagesBeforeTheirListenersRun(): void {
+		$this->container->registerService('Request', fn () => new Request(
+			['method' => 'GET'],
+			$this->createMock(IRequestId::class),
+			$this->createMock(IConfig::class)
+		));
+		$middlewares = $this->container->get('MiddlewareDispatcher')->getMiddlewares();
+		$classes = array_map(get_class(...), $middlewares);
+
+		// After-hooks run in reverse, so registering later means checking the page earlier
+		$this->assertGreaterThan(
+			array_search(AdditionalScriptsMiddleware::class, $classes, true),
+			array_search(TokenScopeMiddleware::class, $classes, true),
+		);
+	}
+
+	public function testTokenScopeMiddlewareRefusesRequestsBeforeTheyCountAgainstTheAccount(): void {
+		$this->container->registerService('Request', fn () => new Request(
+			['method' => 'GET'],
+			$this->createMock(IRequestId::class),
+			$this->createMock(IConfig::class)
+		));
+		$middlewares = $this->container->get('MiddlewareDispatcher')->getMiddlewares();
+		$classes = array_map(get_class(...), $middlewares);
+
+		$tokenScope = array_search(TokenScopeMiddleware::class, $classes, true);
+		$this->assertLessThan(array_search(PasswordConfirmationMiddleware::class, $classes, true), $tokenScope);
+		$this->assertLessThan(array_search(RateLimitingMiddleware::class, $classes, true), $tokenScope);
+	}
+
 	public function testMiddlewareDispatcherIncludesBootstrapMiddlewares(): void {
 		$coordinator = $this->createMock(Coordinator::class);
-		$this->container[Coordinator::class] = $coordinator;
-		$this->container['Request'] = $this->createMock(Request::class);
+		$this->container->registerService(Coordinator::class, fn () => $coordinator);
+		$this->container->registerService('Request', fn () => $this->createMock(Request::class));
 		$registrationContext = $this->createMock(RegistrationContext::class);
 		$registrationContext->method('getMiddlewareRegistrations')
 			->willReturn([
-				new MiddlewareRegistration($this->container['appName'], 'foo', false),
+				new MiddlewareRegistration($this->container->get('appName'), 'foo', false),
 				new MiddlewareRegistration('otherapp', 'bar', false),
 			]);
-		$this->container['foo'] = new class extends Middleware {
-		};
-		$this->container['bar'] = new class extends Middleware {
-		};
+		$this->container->registerService('foo', fn () => new class extends Middleware {
+		});
+		$this->container->registerService('bar', fn () => new class extends Middleware {
+		});
 		$coordinator->method('getRegistrationContext')->willReturn($registrationContext);
 
-		$dispatcher = $this->container['MiddlewareDispatcher'];
+		$dispatcher = $this->container->get('MiddlewareDispatcher');
 
 		$middlewares = $dispatcher->getMiddlewares();
 		self::assertNotEmpty($middlewares);
 		foreach ($middlewares as $middleware) {
-			if ($middleware === $this->container['bar']) {
+			if ($middleware === $this->container->get('bar')) {
 				$this->fail('Container must not register this middleware');
 			}
-			if ($middleware === $this->container['foo']) {
+			if ($middleware === $this->container->get('foo')) {
 				// It is done
 				return;
 			}
@@ -122,29 +140,29 @@ class DIContainerTest extends \Test\TestCase {
 
 	public function testMiddlewareDispatcherIncludesGlobalBootstrapMiddlewares(): void {
 		$coordinator = $this->createMock(Coordinator::class);
-		$this->container[Coordinator::class] = $coordinator;
-		$this->container['Request'] = $this->createMock(Request::class);
+		$this->container->registerService(Coordinator::class, fn () => $coordinator);
+		$this->container->registerService('Request', fn () => $this->createMock(Request::class));
 		$registrationContext = $this->createMock(RegistrationContext::class);
 		$registrationContext->method('getMiddlewareRegistrations')
 			->willReturn([
 				new MiddlewareRegistration('otherapp', 'foo', true),
 				new MiddlewareRegistration('otherapp', 'bar', false),
 			]);
-		$this->container['foo'] = new class extends Middleware {
-		};
-		$this->container['bar'] = new class extends Middleware {
-		};
+		$this->container->registerService('foo', fn () => new class extends Middleware {
+		});
+		$this->container->registerService('bar', fn () => new class extends Middleware {
+		});
 		$coordinator->method('getRegistrationContext')->willReturn($registrationContext);
 
-		$dispatcher = $this->container['MiddlewareDispatcher'];
+		$dispatcher = $this->container->get('MiddlewareDispatcher');
 
 		$middlewares = $dispatcher->getMiddlewares();
 		self::assertNotEmpty($middlewares);
 		foreach ($middlewares as $middleware) {
-			if ($middleware === $this->container['bar']) {
+			if ($middleware === $this->container->get('bar')) {
 				$this->fail('Container must not register this middleware');
 			}
-			if ($middleware === $this->container['foo']) {
+			if ($middleware === $this->container->get('foo')) {
 				// It is done
 				return;
 			}
@@ -152,8 +170,8 @@ class DIContainerTest extends \Test\TestCase {
 		$this->fail('Bootstrap registered middleware not found');
 	}
 
-	public function testInvalidAppClass() {
-		$this->expectException(QueryException::class);
-		$this->container->query('\OCA\Name\Foo');
+	public function testInvalidAppClass(): void {
+		$this->expectException(ContainerExceptionInterface::class);
+		$this->container->get('\OCA\Name\Foo');
 	}
 }

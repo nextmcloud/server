@@ -3,25 +3,8 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2023 Daniel Kesselberg <mail@danielkesselberg.de>
- *
- * @author Daniel Kesselberg <mail@danielkesselberg.de>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace lib\Http\Client;
@@ -37,11 +20,13 @@ use OC\Net\IpAddressClassifier;
 use OCP\Http\Client\LocalServerException;
 use OCP\ICacheFactory;
 use Psr\Http\Message\RequestInterface;
+use Psr\Log\NullLogger;
 use Test\TestCase;
 
 class DnsPinMiddlewareTest extends TestCase {
 	private DnsPinMiddleware $dnsPinMiddleware;
 
+	#[\Override]
 	protected function setUp(): void {
 		parent::setUp();
 
@@ -52,14 +37,15 @@ class DnsPinMiddlewareTest extends TestCase {
 
 		$ipAddressClassifier = new IpAddressClassifier();
 		$negativeDnsCache = new NegativeDnsCache($cacheFactory);
+		$logger = new NullLogger();
 
 		$this->dnsPinMiddleware = $this->getMockBuilder(DnsPinMiddleware::class)
-			->setConstructorArgs([$negativeDnsCache, $ipAddressClassifier])
+			->setConstructorArgs([$negativeDnsCache, $ipAddressClassifier, $logger])
 			->onlyMethods(['dnsGetRecord'])
 			->getMock();
 	}
 
-	public function testPopulateDnsCacheIPv4() {
+	public function testPopulateDnsCacheIPv4(): void {
 		$mockHandler = new MockHandler([
 			static function (RequestInterface $request, array $options) {
 				self::arrayHasKey('curl', $options);
@@ -76,7 +62,7 @@ class DnsPinMiddlewareTest extends TestCase {
 			->method('dnsGetRecord')
 			->willReturnCallback(function (string $hostname, int $type) {
 				// example.com SOA
-				if ($hostname === 'example.com') {
+				if ($hostname === 'example.com.') {
 					return match ($type) {
 						DNS_SOA => [
 							[
@@ -91,7 +77,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.com A, AAAA, CNAME
-				if ($hostname === 'www.example.com') {
+				if ($hostname === 'www.example.com.') {
 					return match ($type) {
 						DNS_A => [],
 						DNS_AAAA => [],
@@ -108,7 +94,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.net SOA
-				if ($hostname === 'example.net') {
+				if ($hostname === 'example.net.') {
 					return match ($type) {
 						DNS_SOA => [
 							[
@@ -123,7 +109,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.net A, AAAA, CNAME
-				if ($hostname === 'www.example.net') {
+				if ($hostname === 'www.example.net.') {
 					return match ($type) {
 						DNS_A => [
 							[
@@ -152,7 +138,7 @@ class DnsPinMiddlewareTest extends TestCase {
 		);
 	}
 
-	public function testPopulateDnsCacheIPv6() {
+	public function testPopulateDnsCacheIPv6(): void {
 		$mockHandler = new MockHandler([
 			static function (RequestInterface $request, array $options) {
 				self::arrayHasKey('curl', $options);
@@ -169,7 +155,7 @@ class DnsPinMiddlewareTest extends TestCase {
 			->method('dnsGetRecord')
 			->willReturnCallback(function (string $hostname, int $type) {
 				// example.com SOA
-				if ($hostname === 'example.com') {
+				if ($hostname === 'example.com.') {
 					return match ($type) {
 						DNS_SOA => [
 							[
@@ -184,7 +170,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.com A, AAAA, CNAME
-				if ($hostname === 'www.example.com') {
+				if ($hostname === 'www.example.com.') {
 					return match ($type) {
 						DNS_A => [],
 						DNS_AAAA => [],
@@ -201,7 +187,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.net SOA
-				if ($hostname === 'example.net') {
+				if ($hostname === 'example.net.') {
 					return match ($type) {
 						DNS_SOA => [
 							[
@@ -216,7 +202,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.net A, AAAA, CNAME
-				if ($hostname === 'www.example.net') {
+				if ($hostname === 'www.example.net.') {
 					return match ($type) {
 						DNS_A => [
 							[
@@ -267,7 +253,7 @@ class DnsPinMiddlewareTest extends TestCase {
 		);
 	}
 
-	public function testAllowLocalAddress() {
+	public function testAllowLocalAddress(): void {
 		$mockHandler = new MockHandler([
 			static function (RequestInterface $request, array $options) {
 				self::assertArrayNotHasKey('curl', $options);
@@ -285,12 +271,12 @@ class DnsPinMiddlewareTest extends TestCase {
 		);
 	}
 
-	public function testRejectIPv4() {
+	public function testRejectIPv4(): void {
 		$this->expectException(LocalServerException::class);
-		$this->expectExceptionMessage('Host violates local access rules');
+		$this->expectExceptionMessage('violates local access rules');
 
 		$mockHandler = new MockHandler([
-			static function (RequestInterface $request, array $options) {
+			static function (RequestInterface $request, array $options): void {
 				// The handler should not be called
 			},
 		]);
@@ -332,12 +318,12 @@ class DnsPinMiddlewareTest extends TestCase {
 		);
 	}
 
-	public function testRejectIPv6() {
+	public function testRejectIPv6(): void {
 		$this->expectException(LocalServerException::class);
-		$this->expectExceptionMessage('Host violates local access rules');
+		$this->expectExceptionMessage('violates local access rules');
 
 		$mockHandler = new MockHandler([
-			static function (RequestInterface $request, array $options) {
+			static function (RequestInterface $request, array $options): void {
 				// The handler should not be called
 			},
 		]);
@@ -379,12 +365,12 @@ class DnsPinMiddlewareTest extends TestCase {
 		);
 	}
 
-	public function testRejectCanonicalName() {
+	public function testRejectCanonicalName(): void {
 		$this->expectException(LocalServerException::class);
-		$this->expectExceptionMessage('Host violates local access rules');
+		$this->expectExceptionMessage('violates local access rules');
 
 		$mockHandler = new MockHandler([
-			static function (RequestInterface $request, array $options) {
+			static function (RequestInterface $request, array $options): void {
 				// The handler should not be called
 			},
 		]);
@@ -393,7 +379,7 @@ class DnsPinMiddlewareTest extends TestCase {
 			->method('dnsGetRecord')
 			->willReturnCallback(function (string $hostname, int $type) {
 				// example.com SOA
-				if ($hostname === 'example.com') {
+				if ($hostname === 'example.com.') {
 					return match ($type) {
 						DNS_SOA => [
 							[
@@ -408,7 +394,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.com A, AAAA, CNAME
-				if ($hostname === 'www.example.com') {
+				if ($hostname === 'www.example.com.') {
 					return match ($type) {
 						DNS_A => [],
 						DNS_AAAA => [],
@@ -425,7 +411,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.net SOA
-				if ($hostname === 'example.net') {
+				if ($hostname === 'example.net.') {
 					return match ($type) {
 						DNS_SOA => [
 							[
@@ -440,7 +426,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.net A, AAAA, CNAME
-				if ($hostname === 'www.example.net') {
+				if ($hostname === 'www.example.net.') {
 					return match ($type) {
 						DNS_A => [
 							[
@@ -469,12 +455,12 @@ class DnsPinMiddlewareTest extends TestCase {
 		);
 	}
 
-	public function testRejectFaultyResponse() {
+	public function testRejectFaultyResponse(): void {
 		$this->expectException(LocalServerException::class);
 		$this->expectExceptionMessage('No DNS record found for www.example.com');
 
 		$mockHandler = new MockHandler([
-			static function (RequestInterface $request, array $options) {
+			static function (RequestInterface $request, array $options): void {
 				// The handler should not be called
 			},
 		]);
@@ -495,9 +481,9 @@ class DnsPinMiddlewareTest extends TestCase {
 		);
 	}
 
-	public function testIgnoreSubdomainForSoaQuery() {
+	public function testIgnoreSubdomainForSoaQuery(): void {
 		$mockHandler = new MockHandler([
-			static function (RequestInterface $request, array $options) {
+			static function (RequestInterface $request, array $options): void {
 				// The handler should not be called
 			},
 		]);
@@ -511,7 +497,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				$dnsQueries[] = $hostname . $type;
 
 				// example.com SOA
-				if ($hostname === 'example.com') {
+				if ($hostname === 'example.com.') {
 					return match ($type) {
 						DNS_SOA => [
 							[
@@ -526,7 +512,7 @@ class DnsPinMiddlewareTest extends TestCase {
 				}
 
 				// example.net A, AAAA, CNAME
-				if ($hostname === 'subsubdomain.subdomain.example.com') {
+				if ($hostname === 'subsubdomain.subdomain.example.com.') {
 					return match ($type) {
 						DNS_A => [
 							[
@@ -554,10 +540,11 @@ class DnsPinMiddlewareTest extends TestCase {
 			['nextcloud' => ['allow_local_address' => false]]
 		);
 
-		$this->assertCount(4, $dnsQueries);
-		$this->assertContains('example.com' . DNS_SOA, $dnsQueries);
-		$this->assertContains('subsubdomain.subdomain.example.com' . DNS_A, $dnsQueries);
-		$this->assertContains('subsubdomain.subdomain.example.com' . DNS_AAAA, $dnsQueries);
-		$this->assertContains('subsubdomain.subdomain.example.com' . DNS_CNAME, $dnsQueries);
+		$this->assertCount(3, $dnsQueries);
+		$this->assertContains('example.com.' . DNS_SOA, $dnsQueries);
+		$this->assertContains('subsubdomain.subdomain.example.com.' . DNS_A, $dnsQueries);
+		$this->assertContains('subsubdomain.subdomain.example.com.' . DNS_AAAA, $dnsQueries);
+		// CNAME should not be queried if A or AAAA succeeded already
+		$this->assertNotContains('subsubdomain.subdomain.example.com.' . DNS_CNAME, $dnsQueries);
 	}
 }

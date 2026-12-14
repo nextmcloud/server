@@ -2,23 +2,8 @@
 
 declare(strict_types=1);
 /**
- * @copyright Copyright (c) 2022 Joas Schilling <coding@schilljs.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2022 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace OCP\Security\Bruteforce;
@@ -38,6 +23,11 @@ namespace OCP\Security\Bruteforce;
  * @since 25.0.0
  */
 interface IThrottler {
+	/**
+	 * @since 36.0.0
+	 */
+	public const string UNIQUE_ATTEMPT_IDENTIFIER = 'unique_attempt_identifier';
+
 	/**
 	 * @since 25.0.0
 	 * @deprecated 28.0.0
@@ -66,6 +56,20 @@ interface IThrottler {
 	 */
 	public function registerAttempt(string $action, string $ip, array $metadata = []): void;
 
+	/**
+	 * Register an attempt, but only once per value of identifier+metadata. Its content gets hashed so it’s safe to pass login and password in there
+	 *
+	 * @param array|string $identifier identifier to compare other attempts to. May be an array or a string. If an empty string, an attempt is always registered.
+	 *
+	 * @since 36.0.0
+	 */
+	public function registerUniqueAttempt(
+		string $action,
+		string $ip,
+		#[\SensitiveParameter]
+		array|string $identifier,
+		array $metadata = [],
+	): void;
 
 	/**
 	 * Check if the IP is allowed to bypass the brute force protection

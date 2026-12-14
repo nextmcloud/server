@@ -1,24 +1,8 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2020, Nextcloud, GmbH.
- *
- * @author Vincent Petry <vincent@nextcloud.com>
- * @author Carl Schwan <carl@carlschwan.eu>
- *
- * @license AGPL-3.0-or-later
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2020 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace OC\Preview;
@@ -28,11 +12,17 @@ use OCP\Files\File;
 use OCP\Http\Client\IClientService;
 use OCP\IConfig;
 use OCP\IImage;
-
 use OCP\Image;
+use OCP\Server;
 use Psr\Log\LoggerInterface;
 
 class Imaginary extends ProviderV2 {
+	/** Covers the EXIF segment at the start of a JPEG */
+	private const EXIF_HEAD_SIZE = 256 * 1024;
+
+	/** Largest preview size for which shrinking before rotating pays off */
+	private const SHRINK_FIRST_MAX_SIZE = 2048;
+
 	/** @var IConfig */
 	private $config;
 
@@ -44,20 +34,21 @@ class Imaginary extends ProviderV2 {
 
 	public function __construct(array $config) {
 		parent::__construct($config);
-		$this->config = \OC::$server->get(IConfig::class);
-		$this->service = \OC::$server->get(IClientService::class);
-		$this->logger = \OC::$server->get(LoggerInterface::class);
+		$this->config = Server::get(IConfig::class);
+		$this->service = Server::get(IClientService::class);
+		$this->logger = Server::get(LoggerInterface::class);
 	}
 
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getMimeType(): string {
 		return self::supportedMimeTypes();
 	}
 
 	public static function supportedMimeTypes(): string {
-		return '/(image\/(bmp|x-bitmap|png|jpeg|gif|heic|heif|svg\+xml|tiff|webp)|application\/(pdf|illustrator))/';
+		return '/(image\/(bmp|x-bitmap|png|jpeg|gif|heic|heif|svg\+xml|tiff|webp)|application\/illustrator)/';
 	}
 
 	public function getCroppedThumbnail(File $file, int $maxX, int $maxY, bool $crop): ?IImage {
@@ -118,6 +109,11 @@ class Imaginary extends ProviderV2 {
 			default:
 		}
 
+		if ($autorotate && $file->getMimeType() === 'image/jpeg') {
+			// Each pipeline operation re-encodes the full image, only rotate when needed
+			$autorotate = $this->needsRotation($file);
+		}
+
 		$operations = [];
 
 		if ($convert) {
@@ -128,20 +124,35 @@ class Imaginary extends ProviderV2 {
 				]
 			];
 		} elseif ($autorotate) {
+			$box = max($maxX, $maxY);
+			if (!$crop && $box <= self::SHRINK_FIRST_MAX_SIZE) {
+				// Rotate a small image instead of the original. The box is square as the image is
+				// not rotated yet, and the metadata is kept as it holds the orientation.
+				$operations[] = [
+					'operation' => 'fit',
+					'params' => [
+						'width' => $box,
+						'height' => $box,
+						'stripmeta' => 'false',
+						'type' => $mimeType,
+						'norotation' => 'true',
+						'quality' => '100',
+					]
+				];
+			}
 			$operations[] = [
 				'operation' => 'autorotate',
 			];
 		}
 
 		switch ($mimeType) {
+			default:
 			case 'jpeg':
 				$quality = $this->config->getAppValue('preview', 'jpeg_quality', '80');
 				break;
 			case 'webp':
 				$quality = $this->config->getAppValue('preview', 'webp_quality', '80');
 				break;
-			default:
-				$quality = $this->config->getAppValue('preview', 'jpeg_quality', '80');
 		}
 
 		$operations[] = [
@@ -162,7 +173,9 @@ class Imaginary extends ProviderV2 {
 				$imaginaryUrl . '/pipeline', [
 					'query' => ['operations' => json_encode($operations), 'key' => $imaginaryKey],
 					'stream' => true,
-					'content-type' => $file->getMimeType(),
+					'headers' => [
+						'Content-Type' => $file->getMimeType(),
+					],
 					'body' => $stream,
 					'nextcloud' => ['allow_local_address' => true],
 					'timeout' => 120,
@@ -198,9 +211,28 @@ class Imaginary extends ProviderV2 {
 		return $image->valid() ? $image : null;
 	}
 
+	private function needsRotation(File $file): bool {
+		if (!is_callable('exif_read_data')) {
+			return true;
+		}
+		// Read separately, the stream sent to Imaginary has to start at the beginning of the file
+		$stream = $file->fopen('r');
+		if (!is_resource($stream)) {
+			return true;
+		}
+		$head = fread($stream, self::EXIF_HEAD_SIZE);
+		fclose($stream);
+		if ($head === false) {
+			return true;
+		}
+		$exif = @exif_read_data('data://image/jpeg;base64,' . base64_encode($head), 'IFD0');
+		return $exif !== false && isset($exif['Orientation']) && (int)$exif['Orientation'] !== 1;
+	}
+
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getThumbnail(File $file, int $maxX, int $maxY): ?IImage {
 		return $this->getCroppedThumbnail($file, $maxX, $maxY, false);
 	}

@@ -3,25 +3,8 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2023 Côme Chilliet <come.chilliet@nextcloud.com>
- *
- * @author Côme Chilliet <come.chilliet@nextcloud.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace OCA\Settings\SetupChecks;
@@ -40,21 +23,24 @@ class OverwriteCliUrl implements ISetupCheck {
 	) {
 	}
 
+	#[\Override]
 	public function getCategory(): string {
 		return 'config';
 	}
 
+	#[\Override]
 	public function getName(): string {
 		return $this->l10n->t('Overwrite CLI URL');
 	}
 
+	#[\Override]
 	public function run(): SetupResult {
 		$currentOverwriteCliUrl = $this->config->getSystemValue('overwrite.cli.url', '');
 		$suggestedOverwriteCliUrl = $this->request->getServerProtocol() . '://' . $this->request->getInsecureServerHost() . \OC::$WEBROOT;
 
 		// Check correctness by checking if it is a valid URL
 		if (filter_var($currentOverwriteCliUrl, FILTER_VALIDATE_URL)) {
-			if ($currentOverwriteCliUrl == $suggestedOverwriteCliUrl) {
+			if ($currentOverwriteCliUrl === $suggestedOverwriteCliUrl) {
 				return SetupResult::success(
 					$this->l10n->t(
 						'The "overwrite.cli.url" option in your config.php is correctly set to "%s".',
@@ -64,7 +50,7 @@ class OverwriteCliUrl implements ISetupCheck {
 			} else {
 				return SetupResult::success(
 					$this->l10n->t(
-						'The "overwrite.cli.url" option in your config.php is set to "%s" which is a correct URL. Suggested URL is "%s".',
+						'The "overwrite.cli.url" option in your config.php is set to "%1$s" which is a correct URL. Suggested URL is "%2$s".',
 						[$currentOverwriteCliUrl, $suggestedOverwriteCliUrl]
 					)
 				);

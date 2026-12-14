@@ -1,137 +1,224 @@
-/**
- * @copyright Copyright (c) 2023 Ferdinand Thiessen <opensource@fthiessen.de>
- *
- * @author Ferdinand Thiessen <opensource@fthiessen.de>
- *
- * @license AGPL-3.0-or-later
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+/*!
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import type { Upload } from '@nextcloud/upload'
-import type { FileStat, ResponseDataDetailed } from 'webdav'
+import type { Folder, IFolder, INode } from '@nextcloud/files'
+import type { IUpload } from '@nextcloud/files/upload'
+import type { RootDirectory } from './DropServiceUtils.ts'
 
-import { davGetClient, davGetDefaultPropfind, davResultToNode, davRootPath } from '@nextcloud/files'
-import { emit } from '@nextcloud/event-bus'
-import { getUploader } from '@nextcloud/upload'
-import { joinPaths } from '@nextcloud/paths'
-import { showError } from '@nextcloud/dialogs'
-import { translate as t } from '@nextcloud/l10n'
+import { showError, showInfo, showSuccess, showWarning } from '@nextcloud/dialogs'
+import { getUploader } from '@nextcloud/files/upload'
+import { t } from '@nextcloud/l10n'
+import { join } from '@nextcloud/paths'
+import { handleCopyMoveNodesTo, HintException } from '../actions/moveOrCopyAction.ts'
+import { MoveCopyAction } from '../actions/moveOrCopyActionUtils.ts'
+import { getConflicts } from '../utils/conflicts.ts'
+import { logger } from '../utils/logger.ts'
+import { createDirectoryIfNotExists, Directory, renameInvalidDroppedEntries, resolveConflict, traverseTree } from './DropServiceUtils.ts'
 
-import logger from '../logger.js'
+/**
+ * This function converts a list of DataTransferItems to a file tree.
+ * It uses the Filesystem API if available, otherwise it falls back to the File API.
+ * The File API will NOT be available if the browser is not in a secure context (e.g. HTTP).
+ * ⚠️ When using this method, you need to use it as fast as possible, as the DataTransferItems
+ * will be cleared after the first access to the props of one of the entries.
+ *
+ * @param items the list of DataTransferItems
+ */
+export async function dataTransferToFileTree(items: DataTransferItem[]): Promise<RootDirectory> {
+	// Check if the browser supports the Filesystem API
+	// We need to cache the entries to prevent Blink engine bug that clears
+	// the list (`data.items`) after first access props of one of the entries
+	const entries = items
+		.filter((item) => {
+			if (item.kind !== 'file') {
+				logger.debug('Skipping dropped item', { kind: item.kind, type: item.type })
+				return false
+			}
+			return true
+		}).map((item) => {
+			// MDN recommends to try both, as it might be renamed in the future
+			return (item as unknown as { getAsEntry?: () => FileSystemEntry | undefined })?.getAsEntry?.()
+				?? item?.webkitGetAsEntry?.()
+				?? item
+		}) as (FileSystemEntry | DataTransferItem)[]
 
-export const handleDrop = async (data: DataTransfer): Promise<Upload[]> => {
-	// TODO: Maybe handle `getAsFileSystemHandle()` in the future
+	let warned = false
+	const fileTree = new Directory('root') as RootDirectory
 
-	const uploads = [] as Upload[]
-	for (const item of data.items) {
-		if (item.kind !== 'file') {
-			logger.debug('Skipping dropped item', { kind: item.kind, type: item.type })
+	// Traverse the file tree
+	for (const entry of entries) {
+		// Handle browser issues if Filesystem API is not available. Fallback to File API
+		if (entry instanceof DataTransferItem) {
+			logger.warn('Could not get FilesystemEntry of item, falling back to file')
+
+			const file = entry.getAsFile()
+			if (file === null) {
+				logger.warn('Could not process DataTransferItem', { type: entry.type, kind: entry.kind })
+				showError(t('files', 'One of the dropped files could not be processed'))
+				continue
+			}
+
+			// Warn the user that the browser does not support the Filesystem API
+			// we therefore cannot upload directories recursively.
+			// Note: files with an unknown type are kept on purpose, the server
+			// detects their mime type on upload (content sniffing + extension map).
+			if (file.type === 'httpd/unix-directory' || (!file.type && file.size === 0)) {
+				if (!warned) {
+					logger.warn('Browser does not support Filesystem API. Directories will not be uploaded')
+					showWarning(t('files', 'Your browser does not support the Filesystem API. Directories will not be uploaded'))
+					warned = true
+				}
+				continue
+			}
+
+			fileTree.contents.push(file)
 			continue
 		}
 
-		// MDN recommends to try both, as it might be renamed in the future
-		const entry = (item as unknown as { getAsEntry?: () => FileSystemEntry|undefined})?.getAsEntry?.() ?? item.webkitGetAsEntry()
-
-		// Handle browser issues if Filesystem API is not available. Fallback to File API
-		if (entry === null) {
-			logger.debug('Could not get FilesystemEntry of item, falling back to file')
-			const file = item.getAsFile()
-			if (file === null) {
-				logger.warn('Could not process DataTransferItem', { type: item.type, kind: item.kind })
-				showError(t('files', 'One of the dropped files could not be processed'))
-			} else {
-				uploads.push(await handleFileUpload(file))
-			}
-		} else {
-			logger.debug('Handle recursive upload', { entry: entry.name })
-			// Use Filesystem API
-			uploads.push(...await handleRecursiveUpload(entry))
+		// Use Filesystem API
+		try {
+			fileTree.contents.push(await traverseTree(entry))
+		} catch (error) {
+			// Do not throw, as we want to continue with the other files
+			logger.error('Error while traversing file tree', { error })
 		}
 	}
-	return uploads
-}
 
-const handleFileUpload = async (file: File, path: string = '') => {
-	const uploader = getUploader()
-
-	try {
-		return await uploader.upload(`${path}${file.name}`, file)
-	} catch (e) {
-		showError(t('files', 'Uploading "{filename}" failed', { filename: file.name }))
-		throw e
-	}
-}
-
-const handleRecursiveUpload = async (entry: FileSystemEntry, path: string = ''): Promise<Upload[]> => {
-	if (entry.isFile) {
-		return [
-			await new Promise<Upload>((resolve, reject) => {
-				(entry as FileSystemFileEntry).file(
-					async (file) => resolve(await handleFileUpload(file, path)),
-					(error) => reject(error),
-				)
-			}),
-		]
-	} else {
-		const directory = entry as FileSystemDirectoryEntry
-
-		// TODO: Implement this on `@nextcloud/upload`
-		const absolutPath = joinPaths(davRootPath, getUploader().destination.path, path, directory.name)
-
-		logger.debug('Handle directory recursively', { name: directory.name, absolutPath })
-
-		const davClient = davGetClient()
-		const dirExists = await davClient.exists(absolutPath)
-		if (!dirExists) {
-			logger.debug('Directory does not exist, creating it', { absolutPath })
-			await davClient.createDirectory(absolutPath, { recursive: true })
-			const stat = await davClient.stat(absolutPath, { details: true, data: davGetDefaultPropfind() }) as ResponseDataDetailed<FileStat>
-			emit('files:node:created', davResultToNode(stat.data))
-		}
-
-		const entries = await readDirectory(directory)
-		// sorted so we upload files first before starting next level
-		const promises = entries.sort((a) => a.isFile ? -1 : 1)
-			.map((file) => handleRecursiveUpload(file, `${path}${directory.name}/`))
-		return (await Promise.all(promises)).flat()
-	}
+	return fileTree
 }
 
 /**
- * Read a directory using Filesystem API
- * @param directory the directory to read
+ * Handle dropping external files
+ *
+ * @param root - The root directory which should be uploaded
+ * @param destination - The destination folder
+ * @param contents - The contents of the destination folder
  */
-function readDirectory(directory: FileSystemDirectoryEntry) {
-	const dirReader = directory.createReader()
+export async function onDropExternalFiles(root: RootDirectory, destination: IFolder, contents: INode[]): Promise<IUpload[]> {
+	// Ask the user to fix any invalid name before uploading anything
+	if (!await renameInvalidDroppedEntries(root)) {
+		showInfo(t('files', 'Upload cancelled, drop the files again to retry'))
+		return []
+	}
 
-	return new Promise<FileSystemEntry[]>((resolve, reject) => {
-		const entries = [] as FileSystemEntry[]
-		const getEntries = () => {
-			dirReader.readEntries((results) => {
-				if (results.length) {
-					entries.push(...results)
-					getEntries()
-				} else {
-					resolve(entries)
-				}
-			}, (error) => {
-				reject(error)
-			})
+	const uploader = getUploader()
+
+	// Check for conflicts on root elements
+	if (getConflicts(root.contents, contents).length !== 0) {
+		root.contents = await resolveConflict(root.contents, destination, contents)
+		if (root.contents.length === 0) {
+			// user cancelled the upload
+			return []
 		}
+	} else if (root.contents.length === 0) {
+		logger.info('No files to upload', { root })
+		showInfo(t('files', 'No files to upload'))
+		return []
+	}
 
-		getEntries()
-	})
+	// Let's process the files
+	logger.debug(`Uploading files to ${destination.path}`, { root, contents: root.contents })
+	const queue = [] as Promise<IUpload>[]
+	let hasDirectoryErrors = false
+
+	const uploadDirectoryContents = async (directory: Directory, path: string) => {
+		for (const file of directory.contents) {
+			// This is the relative path to the resource
+			// from the current uploader destination
+			const relativePath = join(path, file.name)
+
+			// If the file is a directory, we need to create it first
+			// then browse its tree and upload its contents.
+			if (file instanceof Directory) {
+				try {
+					logger.debug('Processing directory', { relativePath, destination })
+					await createDirectoryIfNotExists(relativePath, destination)
+					await uploadDirectoryContents(file, relativePath)
+				} catch (error) {
+					hasDirectoryErrors = true
+					showError(t('files', 'Unable to create the directory {directory}', { directory: file.name }))
+					logger.error('Unable to create the directory', { error, relativePath, directory: file })
+				}
+				continue
+			}
+
+			// If we've reached a file, we can upload it
+			logger.debug('Uploading file to ' + join(destination.path, relativePath), { file })
+
+			queue.push(uploader.upload(relativePath, file))
+		}
+	}
+
+	// Pause the uploader to prevent it from starting
+	// while we compute the queue
+	uploader.pause()
+
+	// The uploader resolves every upload path against its own destination, so it
+	// has to be pointed at the drop target while the queue is built. Dropping on
+	// a folder row uploads into that folder, not into the folder being browsed.
+	const previousDestination = uploader.destination
+	uploader.destination = destination as Folder
+	try {
+		// Upload the files. Using '/' as the starting point
+		// as we already adjusted the uploader destination
+		await uploadDirectoryContents(root, '/')
+	} finally {
+		uploader.destination = previousDestination
+		uploader.start()
+	}
+
+	// Wait for all promises to settle
+	const results = await Promise.allSettled(queue)
+
+	// Check for errors
+	const errors = results.filter((result) => result.status === 'rejected')
+	if (errors.length > 0) {
+		logger.error('Error while uploading files', { errors })
+		showError(t('files', 'Some files could not be uploaded'))
+	}
+	if (errors.length > 0 || hasDirectoryErrors) {
+		return []
+	}
+
+	logger.debug('Files uploaded successfully')
+	showSuccess(t('files', 'Files uploaded successfully'))
+
+	return Promise.all(queue)
+}
+
+/**
+ * Handle dropping internal files
+ *
+ * @param nodes - The nodes being dropped
+ * @param destination - The destination folder
+ * @param contents - The contents of the destination folder
+ * @param isCopy - Whether the operation is a copy
+ */
+export async function onDropInternalFiles(nodes: INode[], destination: IFolder, contents: INode[], isCopy = false) {
+	// Check for conflicts on root elements
+	if (getConflicts(nodes, contents).length !== 0) {
+		nodes = await resolveConflict(nodes, destination, contents)
+	}
+
+	if (nodes.length === 0) {
+		logger.info('No files to process', { nodes })
+		showInfo(t('files', 'No files to process'))
+		return
+	}
+
+	try {
+		const promises = Array.fromAsync(handleCopyMoveNodesTo(nodes, destination, isCopy ? MoveCopyAction.COPY : MoveCopyAction.MOVE))
+		await promises
+		logger.debug('Files copy/move successful')
+		showSuccess(isCopy ? t('files', 'Files copied successfully') : t('files', 'Files moved successfully'))
+	} catch (error) {
+		logger.error('Error while processing dropped files', { error })
+		if (error instanceof HintException) {
+			showError(error.message)
+		} else {
+			showError(isCopy ? t('files', 'Some files could not be copied') : t('files', 'Some files could not be moved'))
+		}
+	}
 }

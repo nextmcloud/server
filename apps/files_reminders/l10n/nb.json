@@ -4,14 +4,15 @@
     "View file" : "Vis fil",
     "View folder" : "Vis mappe",
     "Set file reminders" : "Angi filpåminnelser",
-    "**📣 File reminders**\n\nSet file reminders." : "**📣 Filpåminnelser**\n\nAngi filpåminnelser.",
     "Please choose a valid date & time" : "Vennligst velg en gyldig dato og tid",
-    "Cancel" : "Avbryt",
-    "Set reminder at custom date & time" : "Still inn påminnelse til egendefinert dato og klokkeslett",
-    "Clear reminder" : "Tydelig påminnelse",
     "Reminder set for \"{fileName}\"" : "Påminnelse satt for «{fileName}»",
     "Failed to set reminder" : "Kunne ikke angi påminnelse",
-    "Set custom reminder" : "Angi egendefinert påminnelse",
+    "Reminder cleared for \"{fileName}\"" : "Påminnelse slettet for \"{fileName}\"",
+    "Failed to clear reminder" : "Kunne ikke fjerne påminnelsen",
+    "Cancel" : "Avbryt",
+    "Clear reminder" : "Tydelig påminnelse",
+    "Set reminder" : "Angi påminnelse",
+    "Reminder set" : "Påminnelse angitt",
     "Later today" : "Senere i dag",
     "Set reminder for later today" : "Sett påminnelse til senere i dag",
     "Tomorrow" : "I morgen",
@@ -19,10 +20,6 @@
     "This weekend" : "Denne helgen",
     "Set reminder for this weekend" : "Sett påminnelse for denne helgen",
     "Next week" : "Neste uke",
-    "Set reminder for next week" : "Sett påminnelse for neste uke",
-    "Back" : "Tilbake",
-    "Reminder cleared" : "Påminnelsen slettet",
-    "Failed to clear reminder" : "Kunne ikke fjerne påminnelsen",
-    "Failed to load reminder" : "Kunne ikke laste inn påminnelsen"
+    "Set reminder for next week" : "Sett påminnelse for neste uke"
 },"pluralForm" :"nplurals=2; plural=(n != 1);"
 }

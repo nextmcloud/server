@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+# SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+# SPDX-License-Identifier: AGPL-3.0-only
 Feature: tags
 
   Scenario: Creating a normal tag as regular user should work
@@ -22,7 +25,6 @@ Feature: tags
     And "0" tags should exist for "admin"
 
   Scenario: Creating a not user-assignable tag with groups as admin should work
-    Given user "user0" exists
     When "admin" creates a "not user-assignable" tag with name "TagWithGroups" and groups "group1|group2"
     Then The response should have a status code "201"
     And The "not user-assignable" tag with name "TagWithGroups" has the groups "group1|group2"
@@ -33,13 +35,13 @@ Feature: tags
     Then The response should have a status code "400"
     And "0" tags should exist for "user0"
 
-  Scenario: Renaming a normal tag as regular user should work
+  Scenario: Renaming a normal tag as regular user should fail
     Given user "user0" exists
     Given "admin" creates a "normal" tag with name "MySuperAwesomeTagName"
     When "user0" edits the tag with name "MySuperAwesomeTagName" and sets its name to "AnotherTagName"
-    Then The response should have a status code "207"
+    Then The response should have a status code "403"
     And The following tags should exist for "admin"
-      |AnotherTagName|true|true|
+      |MySuperAwesomeTagName|true|true|
 
   Scenario: Renaming a not user-assignable tag as regular user should fail
     Given user "user0" exists
@@ -58,7 +60,6 @@ Feature: tags
       |MySuperAwesomeTagName|false|true|
 
   Scenario: Editing tag groups as admin should work
-    Given user "user0" exists
     Given "admin" creates a "not user-assignable" tag with name "TagWithGroups" and groups "group1|group2"
     When "admin" edits the tag with name "TagWithGroups" and sets its groups to "group1|group3"
     Then The response should have a status code "207"

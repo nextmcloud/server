@@ -3,30 +3,13 @@
 declare(strict_types=1);
 
 /**
- * @copyright 2022 Thomas Citharel <nextcloud@tcit.fr>
- *
- * @author Thomas Citharel <nextcloud@tcit.fr>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2022 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OCA\DAV\Listener;
 
 use OCA\DAV\BackgroundJob\RefreshWebcalJob;
-use OCA\DAV\CalDAV\Reminder\Backend as ReminderBackend;
 use OCA\DAV\CalDAV\WebcalCaching\RefreshWebcalService;
 use OCA\DAV\Events\SubscriptionCreatedEvent;
 use OCA\DAV\Events\SubscriptionDeletedEvent;
@@ -37,22 +20,17 @@ use Psr\Log\LoggerInterface;
 
 /** @template-implements IEventListener<SubscriptionCreatedEvent|SubscriptionDeletedEvent> */
 class SubscriptionListener implements IEventListener {
-	private IJobList $jobList;
-	private RefreshWebcalService $refreshWebcalService;
-	private ReminderBackend $reminderBackend;
-	private LoggerInterface $logger;
-
-	public function __construct(IJobList $jobList, RefreshWebcalService $refreshWebcalService, ReminderBackend $reminderBackend,
-		LoggerInterface $logger) {
-		$this->jobList = $jobList;
-		$this->refreshWebcalService = $refreshWebcalService;
-		$this->reminderBackend = $reminderBackend;
-		$this->logger = $logger;
+	public function __construct(
+		private IJobList $jobList,
+		private RefreshWebcalService $refreshWebcalService,
+		private LoggerInterface $logger,
+	) {
 	}
 
 	/**
 	 * In case the user has set their default calendar to the deleted one
 	 */
+	#[\Override]
 	public function handle(Event $event): void {
 		if ($event instanceof SubscriptionCreatedEvent) {
 			$subscriptionId = $event->getSubscriptionId();
@@ -78,9 +56,6 @@ class SubscriptionListener implements IEventListener {
 				'principaluri' => $subscriptionData['principaluri'],
 				'uri' => $subscriptionData['uri']
 			]);
-
-			$this->logger->debug('Cleaning all reminders for subscription ' . $subscriptionId);
-			$this->reminderBackend->cleanRemindersForCalendar($subscriptionId);
 		}
 	}
 }

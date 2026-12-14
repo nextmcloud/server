@@ -3,56 +3,44 @@
 declare(strict_types=1);
 
 /**
- * @copyright 2020 Christoph Wurst <christoph@winzerhof-wurst.at>
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2020 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\DB;
 
 use Doctrine\DBAL\Exception;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
-use Doctrine\DBAL\Platforms\MySQLPlatform;
-use Doctrine\DBAL\Platforms\OraclePlatform;
-use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
-use Doctrine\DBAL\Platforms\SqlitePlatform;
 use Doctrine\DBAL\Schema\Schema;
 use OC\DB\Exceptions\DbalException;
+use OC\DB\QueryBuilder\Sharded\CrossShardMoveHelper;
+use OC\DB\QueryBuilder\Sharded\ShardDefinition;
 use OCP\DB\IPreparedStatement;
 use OCP\DB\IResult;
 use OCP\DB\QueryBuilder\IQueryBuilder;
+use OCP\DB\QueryBuilder\ITypedQueryBuilder;
 use OCP\IDBConnection;
 
 /**
  * Adapts the public API to our internal DBAL connection wrapper
  */
 class ConnectionAdapter implements IDBConnection {
-	/** @var Connection */
-	private $inner;
-
-	public function __construct(Connection $inner) {
-		$this->inner = $inner;
+	public function __construct(
+		private Connection $inner,
+	) {
 	}
 
+	#[\Override]
 	public function getQueryBuilder(): IQueryBuilder {
 		return $this->inner->getQueryBuilder();
 	}
 
+	#[\Override]
+	public function getTypedQueryBuilder(): ITypedQueryBuilder {
+		return $this->inner->getTypedQueryBuilder();
+	}
+
+	#[\Override]
 	public function prepare($sql, $limit = null, $offset = null): IPreparedStatement {
 		try {
 			return new PreparedStatement(
@@ -63,32 +51,36 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function executeQuery(string $sql, array $params = [], $types = []): IResult {
 		try {
 			return new ResultAdapter(
 				$this->inner->executeQuery($sql, $params, $types)
 			);
 		} catch (Exception $e) {
-			throw DbalException::wrap($e);
+			throw DbalException::wrap($e, '', $sql);
 		}
 	}
 
+	#[\Override]
 	public function executeUpdate(string $sql, array $params = [], array $types = []): int {
 		try {
-			return $this->inner->executeUpdate($sql, $params, $types);
+			return $this->inner->executeStatement($sql, $params, $types);
 		} catch (Exception $e) {
-			throw DbalException::wrap($e);
+			throw DbalException::wrap($e, '', $sql);
 		}
 	}
 
+	#[\Override]
 	public function executeStatement($sql, array $params = [], array $types = []): int {
 		try {
 			return $this->inner->executeStatement($sql, $params, $types);
 		} catch (Exception $e) {
-			throw DbalException::wrap($e);
+			throw DbalException::wrap($e, '', $sql);
 		}
 	}
 
+	#[\Override]
 	public function lastInsertId(string $table): int {
 		try {
 			return $this->inner->lastInsertId($table);
@@ -97,7 +89,8 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
-	public function insertIfNotExist(string $table, array $input, array $compare = null) {
+	#[\Override]
+	public function insertIfNotExist(string $table, array $input, ?array $compare = null) {
 		try {
 			return $this->inner->insertIfNotExist($table, $input, $compare);
 		} catch (Exception $e) {
@@ -105,6 +98,7 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function insertIgnoreConflict(string $table, array $values): int {
 		try {
 			return $this->inner->insertIgnoreConflict($table, $values);
@@ -113,6 +107,7 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function setValues($table, array $keys, array $values, array $updatePreconditionValues = []): int {
 		try {
 			return $this->inner->setValues($table, $keys, $values, $updatePreconditionValues);
@@ -121,6 +116,7 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function lockTable($tableName): void {
 		try {
 			$this->inner->lockTable($tableName);
@@ -129,6 +125,7 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function unlockTable(): void {
 		try {
 			$this->inner->unlockTable();
@@ -137,6 +134,7 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function beginTransaction(): void {
 		try {
 			$this->inner->beginTransaction();
@@ -145,10 +143,12 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function inTransaction(): bool {
 		return $this->inner->inTransaction();
 	}
 
+	#[\Override]
 	public function commit(): void {
 		try {
 			$this->inner->commit();
@@ -157,6 +157,7 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function rollBack(): void {
 		try {
 			$this->inner->rollBack();
@@ -165,18 +166,22 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function getError(): string {
 		return $this->inner->getError();
 	}
 
+	#[\Override]
 	public function errorCode() {
 		return $this->inner->errorCode();
 	}
 
+	#[\Override]
 	public function errorInfo() {
 		return $this->inner->errorInfo();
 	}
 
+	#[\Override]
 	public function connect(): bool {
 		try {
 			return $this->inner->connect();
@@ -185,10 +190,12 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function close(): void {
 		$this->inner->close();
 	}
 
+	#[\Override]
 	public function quote($input, $type = IQueryBuilder::PARAM_STR) {
 		return $this->inner->quote($input, $type);
 	}
@@ -196,10 +203,12 @@ class ConnectionAdapter implements IDBConnection {
 	/**
 	 * @todo we are leaking a 3rdparty type here
 	 */
+	#[\Override]
 	public function getDatabasePlatform(): AbstractPlatform {
 		return $this->inner->getDatabasePlatform();
 	}
 
+	#[\Override]
 	public function dropTable(string $table): void {
 		try {
 			$this->inner->dropTable($table);
@@ -208,6 +217,16 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
+	public function truncateTable(string $table, bool $cascade): void {
+		try {
+			$this->inner->truncateTable($table, $cascade);
+		} catch (Exception $e) {
+			throw DbalException::wrap($e);
+		}
+	}
+
+	#[\Override]
 	public function tableExists(string $table): bool {
 		try {
 			return $this->inner->tableExists($table);
@@ -216,10 +235,12 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function escapeLikeParameter(string $param): string {
 		return $this->inner->escapeLikeParameter($param);
 	}
 
+	#[\Override]
 	public function supports4ByteText(): bool {
 		return $this->inner->supports4ByteText();
 	}
@@ -227,6 +248,7 @@ class ConnectionAdapter implements IDBConnection {
 	/**
 	 * @todo leaks a 3rdparty type
 	 */
+	#[\Override]
 	public function createSchema(): Schema {
 		try {
 			return $this->inner->createSchema();
@@ -235,6 +257,7 @@ class ConnectionAdapter implements IDBConnection {
 		}
 	}
 
+	#[\Override]
 	public function migrateToSchema(Schema $toSchema): void {
 		try {
 			$this->inner->migrateToSchema($toSchema);
@@ -247,18 +270,33 @@ class ConnectionAdapter implements IDBConnection {
 		return $this->inner;
 	}
 
-	public function getDatabaseProvider(): string {
-		$platform = $this->inner->getDatabasePlatform();
-		if ($platform instanceof MySQLPlatform) {
-			return IDBConnection::PLATFORM_MYSQL;
-		} elseif ($platform instanceof OraclePlatform) {
-			return IDBConnection::PLATFORM_ORACLE;
-		} elseif ($platform instanceof PostgreSQLPlatform) {
-			return IDBConnection::PLATFORM_POSTGRES;
-		} elseif ($platform instanceof SqlitePlatform) {
-			return IDBConnection::PLATFORM_SQLITE;
-		} else {
-			throw new \Exception('Database ' . $platform::class . ' not supported');
-		}
+	/**
+	 * @return self::PLATFORM_MYSQL|self::PLATFORM_ORACLE|self::PLATFORM_POSTGRES|self::PLATFORM_SQLITE|self::PLATFORM_MARIADB
+	 */
+	#[\Override]
+	public function getDatabaseProvider(bool $strict = false): string {
+		return $this->inner->getDatabaseProvider($strict);
+	}
+
+	/**
+	 * @internal Should only be used inside the QueryBuilder, ExpressionBuilder and FunctionBuilder
+	 * All apps and API code should not need this and instead use provided functionality from the above.
+	 */
+	public function getServerVersion(): string {
+		return $this->inner->getServerVersion();
+	}
+
+	public function logDatabaseException(\Exception $exception) {
+		$this->inner->logDatabaseException($exception);
+	}
+
+	#[\Override]
+	public function getShardDefinition(string $name): ?ShardDefinition {
+		return $this->inner->getShardDefinition($name);
+	}
+
+	#[\Override]
+	public function getCrossShardMoveHelper(): CrossShardMoveHelper {
+		return $this->inner->getCrossShardMoveHelper();
 	}
 }

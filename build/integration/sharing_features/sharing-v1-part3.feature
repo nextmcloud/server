@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 20198 Nextcloud GmbH and Nextcloud contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 Feature: sharing
   Background:
     Given using api version "1"
@@ -44,7 +46,7 @@ Feature: sharing
   Scenario: Correct webdav share-permissions for owned folder
     Given user "user0" exists
     And user "user0" created a folder "/tmp"
-    When as "user0" gets properties of folder "/" with
+    When as "user0" gets properties of folder "/tmp" with
       |{http://open-collaboration-services.org/ns}share-permissions |
     Then the single response should contain a property "{http://open-collaboration-services.org/ns}share-permissions" with value "31"
 
@@ -447,7 +449,7 @@ Feature: sharing
       | shareType | 3 |
     And Updating last share with
       | publicUpload | true |
-    Then the OCS status code should be "404"
+    Then the OCS status code should be "403"
     And the HTTP status code should be "200"
 
   Scenario: do not allow to increase link share permissions on sub reshare
@@ -469,7 +471,7 @@ Feature: sharing
       | shareType | 3 |
     And Updating last share with
       | publicUpload | true |
-    Then the OCS status code should be "404"
+    Then the OCS status code should be "403"
     And the HTTP status code should be "200"
 
   Scenario: deleting file out of a share as recipient creates a backup for the owner
@@ -514,6 +516,7 @@ Feature: sharing
     Then as "user1" the file "/shared/shared_file.txt" exists
     And as "user0" the file "/shared/shared_file.txt" exists
 
+  @share_folder
   Scenario: receiving shares into a configured share_folder
     Given As an "admin"
     And invoking occ with "config:system:set share_folder --value received_shares"
@@ -605,6 +608,6 @@ Feature: sharing
       | id | A_NUMBER |
       | item_source | A_NUMBER |
       | share_type | 3 |
-      | permissions | 23 |
+      | permissions | 31 |
       | file_target | /subfolder |
       | expireDate  |            |

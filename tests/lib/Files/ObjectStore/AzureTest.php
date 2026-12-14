@@ -1,42 +1,76 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2018 Robin Appelman <robin@icewind.nl>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2018 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace Test\Files\ObjectStore;
 
+use Icewind\Streams\CountWrapper;
 use OC\Files\ObjectStore\Azure;
+use OCP\IConfig;
+use OCP\Server;
 
-/**
- * @group PRIMARY-azure
- */
-class AzureTest extends ObjectStoreTest {
-	protected function getInstance() {
-		$config = \OC::$server->getConfig()->getSystemValue('objectstore');
+#[\PHPUnit\Framework\Attributes\Group('PRIMARY-azure')]
+class AzureTest extends ObjectStoreTestCase {
+	#[\Override]
+	protected function getInstance(array $arguments = []) {
+		$config = Server::get(IConfig::class)->getSystemValue('objectstore');
 		if (!is_array($config) || $config['class'] !== 'OC\\Files\\ObjectStore\\Azure') {
 			$this->markTestSkipped('objectstore not configured for azure');
 		}
 
-		return new Azure($config['arguments']);
+		return new Azure($arguments + $config['arguments']);
 	}
 
-	public function testFseekSize() {
-		$this->markTestSkipped('azure does not support seeking at the moment');
+	public static function dataBlockUpload(): array {
+		return [
+			'smaller than one block' => [100, 1024],
+			'exactly one block' => [1024, 1024],
+			'several blocks' => [1024, 3000],
+			'several full blocks' => [1024, 3072],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('dataBlockUpload')]
+	public function testBlockUpload(int $blockSize, int $size): void {
+		$this->cleanupAfter('block-upload');
+		$data = random_bytes($size);
+
+		$instance = $this->getInstance(['upload_block_size' => $blockSize]);
+		$stream = CountWrapper::wrap(NonSeekableStream::wrap($this->stringToStream($data)), function (): void {
+		});
+		$instance->writeObject('block-upload', $stream, 'application/octet-stream');
+
+		$this->assertSame($data, stream_get_contents($instance->readObject('block-upload')));
+	}
+
+	public function testMetaData(): void {
+		$this->cleanupAfter('urn:oid:metadata');
+		$instance = $this->getInstance();
+		$instance->writeObjectWithMetaData('urn:oid:metadata', $this->stringToStream('foobar'), [
+			'mimetype' => 'text/plain',
+			'original-path' => 'files/Grüße.txt',
+		]);
+
+		$metaData = $instance->getObjectMetaData('urn:oid:metadata');
+		$this->assertSame(6, $metaData['size']);
+		$this->assertSame('text/plain', $metaData['mimetype']);
+		$this->assertSame('files/Grüße.txt', $metaData['original-path']);
+		$this->assertInstanceOf(\DateTime::class, $metaData['mtime']);
+
+		$listed = array_values(array_filter(
+			iterator_to_array($instance->listObjects('urn:oid:'), false),
+			fn (array $object): bool => $object['urn'] === 'urn:oid:metadata',
+		));
+		$this->assertCount(1, $listed);
+		$this->assertSame(6, $listed[0]['metadata']['size']);
+		$this->assertSame('files/Grüße.txt', $listed[0]['metadata']['original-path']);
+	}
+
+	public function testReadNonExistingThrowsNotFound(): void {
+		$this->expectException(\OCP\Files\NotFoundException::class);
+		@$this->getInstance()->readObject('non-existing');
 	}
 }

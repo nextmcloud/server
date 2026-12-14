@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 Feature: webdav-related
 	Background:
 		Given using api version "1"
@@ -35,6 +37,43 @@ Feature: webdav-related
 		When User "user0" moves file "/welcome.txt" to "/textfile0.txt"
 		Then the HTTP status code should be "204"
 		And Downloaded content when downloading file "/textfile0.txt" with range "bytes=0-6" should be "Welcome"
+
+	Scenario: Moving and overwriting it's parent
+		Given using old dav path
+		And As an "admin"
+		And user "user0" exists
+		And As an "user0"
+		And user "user0" created a folder "/test"
+		And user "user0" created a folder "/test/test"
+		When User "user0" moves file "/test/test" to "/test"
+		Then the HTTP status code should be "403"
+
+	Scenario: Moving a file from shared folder to root folder
+		Given using old dav path
+		And user "user0" exists
+		And user "user1" exists
+		And user "user0" created a folder "/testshare"
+		And User "user0" copies file "/welcome.txt" to "/testshare/welcome.txt"
+		And as "user0" creating a share with
+			| path | testshare |
+			| shareType | 0 |
+			| shareWith | user1 |
+		When User "user1" moves file "/testshare/welcome.txt" to "/movedwelcome.txt"
+		Then As an "user1"
+		And Downloaded content when downloading file "/movedwelcome.txt" with range "bytes=0-6" should be "Welcome"
+
+	Scenario: Moving a file from root folder to shared folder
+		Given using old dav path
+		And user "user0" exists
+		And user "user1" exists
+		And user "user0" created a folder "/testshare"
+		And as "user0" creating a share with
+			| path | testshare |
+			| shareType | 0 |
+			| shareWith | user1 |
+		When User "user1" moves file "/welcome.txt" to "/testshare/movedwelcome.txt"
+		Then As an "user1"
+		And Downloaded content when downloading file "/testshare/movedwelcome.txt" with range "bytes=0-6" should be "Welcome"
 
 	Scenario: Moving a file to a folder with no permissions
 		Given using old dav path
@@ -252,7 +291,6 @@ Feature: webdav-related
 			|X-Frame-Options|SAMEORIGIN|
 			|X-Permitted-Cross-Domain-Policies|none|
 			|X-Robots-Tag|noindex, nofollow|
-			|X-XSS-Protection|1; mode=block|
 		And Downloaded content should start with "Welcome to your Nextcloud account!"
 
 	Scenario: Doing a GET with a web login should work without CSRF token on the old backend
@@ -276,33 +314,6 @@ Feature: webdav-related
 		Given Logging in using web as "admin"
 		When Sending a "PROPFIND" to "/remote.php/webdav/welcome.txt" with requesttoken
 		Then the HTTP status code should be "207"
-
-	Scenario: Upload chunked file asc
-		Given user "user0" exists
-		And user "user0" uploads chunk file "1" of "3" with "AAAAA" to "/myChunkedFile.txt"
-		And user "user0" uploads chunk file "2" of "3" with "BBBBB" to "/myChunkedFile.txt"
-		And user "user0" uploads chunk file "3" of "3" with "CCCCC" to "/myChunkedFile.txt"
-		When As an "user0"
-		And Downloading file "/myChunkedFile.txt"
-		Then Downloaded content should be "AAAAABBBBBCCCCC"
-
-	Scenario: Upload chunked file desc
-		Given user "user0" exists
-		And user "user0" uploads chunk file "3" of "3" with "CCCCC" to "/myChunkedFile.txt"
-		And user "user0" uploads chunk file "2" of "3" with "BBBBB" to "/myChunkedFile.txt"
-		And user "user0" uploads chunk file "1" of "3" with "AAAAA" to "/myChunkedFile.txt"
-		When As an "user0"
-		And Downloading file "/myChunkedFile.txt"
-		Then Downloaded content should be "AAAAABBBBBCCCCC"
-
-	Scenario: Upload chunked file random
-		Given user "user0" exists
-		And user "user0" uploads chunk file "2" of "3" with "BBBBB" to "/myChunkedFile.txt"
-		And user "user0" uploads chunk file "3" of "3" with "CCCCC" to "/myChunkedFile.txt"
-		And user "user0" uploads chunk file "1" of "3" with "AAAAA" to "/myChunkedFile.txt"
-		When As an "user0"
-		And Downloading file "/myChunkedFile.txt"
-		Then Downloaded content should be "AAAAABBBBBCCCCC"
 
 	Scenario: A file that is not shared does not have a share-types property
 		Given user "user0" exists
@@ -412,6 +423,14 @@ Feature: webdav-related
 		When As an "user0"
 		And Downloading file "/myChunkedFile.txt"
 		Then Downloaded content should be "AAAAABBBBBCCCCC"
+
+	Scenario: Cannot create a chunked upload in another user's uploads folder
+		Given using new dav path
+		And user "user0" exists
+		And user "user1" exists
+		And As an "user1"
+		When user "user1" creates a new chunking upload with id "chunking-42" in the uploads folder for "user0"
+		Then the HTTP status code should be "403"
 
 	Scenario: A disabled user cannot use webdav
 		Given user "userToBeDisabled" exists
@@ -625,7 +644,6 @@ Feature: webdav-related
 	Scenario: Creating a folder with invalid characters
 		Given using new dav path
 		And As an "admin"
-		And user "user0" exists
 		And user "user1" exists
 		And As an "user1"
 		And user "user1" created a folder "/testshare	"
@@ -694,7 +712,7 @@ Feature: webdav-related
 		And user "user0" uploads new chunk v2 file "2" to id "chunking-random"
 		And user "user0" uploads new chunk v2 file "4" to id "chunking-random"
 		And user "user0" moves new chunk v2 file with id "chunking-random"
-    Then the upload should fail on object storage
+		Then the upload should fail on object storage
 
 	@s3-multipart
 	Scenario: Upload chunked file with special characters with new chunking v2
@@ -726,3 +744,23 @@ Feature: webdav-related
 		When As an "user0"
 		And Downloading file "/üäöé/äöü.txt"
 		Then Downloaded content should be the created file
+
+	@requires-s3
+	Scenario: Cannot overwrite a file the user may not update with new chunking v2
+		Given using new dav path
+		And user "user0" exists
+		And user "user1" exists
+		And As an "user1"
+		And user "user1" created a folder "/testshare"
+		And User "user1" copies file "/welcome.txt" to "/testshare/test.txt"
+		And as "user1" creating a share with
+			| path        | testshare |
+			| shareType   | 0         |
+			| permissions | 5         |
+			| shareWith   | user0     |
+		And user "user0" accepts last share
+		And As an "user0"
+		And user "user0" creates a file locally with "3" x 5 MB chunks
+		When user "user0" creates a new chunking v2 upload with id "chunking-update" and destination "/testshare/test.txt"
+		Then the HTTP status code should be "403"
+		And Downloaded content when downloading file "/testshare/test.txt" with range "bytes=0-6" should be "Welcome"

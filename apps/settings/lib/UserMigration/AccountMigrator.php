@@ -3,25 +3,8 @@
 declare(strict_types=1);
 
 /**
- * @copyright 2022 Christopher Ng <chrng8@gmail.com>
- *
- * @author Christopher Ng <chrng8@gmail.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2022 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace OCA\Settings\UserMigration;
@@ -35,6 +18,7 @@ use OCA\Settings\AppInfo\Application;
 use OCP\Accounts\IAccountManager;
 use OCP\IAvatarManager;
 use OCP\IL10N;
+use OCP\Image;
 use OCP\IUser;
 use OCP\UserMigration\IExportDestination;
 use OCP\UserMigration\IImportSource;
@@ -46,44 +30,29 @@ use Throwable;
 
 class AccountMigrator implements IMigrator, ISizeEstimationMigrator {
 	use TMigratorBasicVersionHandling;
-
 	use TAccountsHelper;
 
-	private IAccountManager $accountManager;
+	private const string PATH_ROOT = Application::APP_ID . '/';
 
-	private IAvatarManager $avatarManager;
+	private const string PATH_ACCOUNT_FILE = AccountMigrator::PATH_ROOT . 'account.json';
 
-	private ProfileManager $profileManager;
+	private const string AVATAR_BASENAME = 'avatar';
 
-	private ProfileConfigMapper $configMapper;
-
-	private IL10N $l10n;
-
-	private const PATH_ROOT = Application::APP_ID . '/';
-
-	private const PATH_ACCOUNT_FILE = AccountMigrator::PATH_ROOT . 'account.json';
-
-	private const AVATAR_BASENAME = 'avatar';
-
-	private const PATH_CONFIG_FILE = AccountMigrator::PATH_ROOT . 'config.json';
+	private const string PATH_CONFIG_FILE = AccountMigrator::PATH_ROOT . 'config.json';
 
 	public function __construct(
-		IAccountManager $accountManager,
-		IAvatarManager $avatarManager,
-		ProfileManager $profileManager,
-		ProfileConfigMapper $configMapper,
-		IL10N $l10n
+		private IAccountManager $accountManager,
+		private IAvatarManager $avatarManager,
+		private ProfileManager $profileManager,
+		private ProfileConfigMapper $configMapper,
+		private IL10N $l10n,
 	) {
-		$this->accountManager = $accountManager;
-		$this->avatarManager = $avatarManager;
-		$this->profileManager = $profileManager;
-		$this->configMapper = $configMapper;
-		$this->l10n = $l10n;
 	}
 
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getEstimatedExportSize(IUser $user): int|float {
 		$size = 100; // 100KiB for account JSON
 
@@ -103,6 +72,7 @@ class AccountMigrator implements IMigrator, ISizeEstimationMigrator {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function export(IUser $user, IExportDestination $exportDestination, OutputInterface $output): void {
 		$output->writeln('Exporting account information in ' . AccountMigrator::PATH_ACCOUNT_FILE . '…');
 
@@ -138,6 +108,7 @@ class AccountMigrator implements IMigrator, ISizeEstimationMigrator {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function import(IUser $user, IImportSource $importSource, OutputInterface $output): void {
 		if ($importSource->getMigratorVersion($this->getId()) === null) {
 			$output->writeln('No version for ' . static::class . ', skipping import…');
@@ -173,7 +144,7 @@ class AccountMigrator implements IMigrator, ISizeEstimationMigrator {
 
 			$output->writeln('Importing avatar from ' . $importPath . '…');
 			$stream = $importSource->getFileAsStream($importPath);
-			$image = new \OCP\Image();
+			$image = new Image();
 			$image->loadFromFileHandle($stream);
 
 			try {
@@ -203,6 +174,7 @@ class AccountMigrator implements IMigrator, ISizeEstimationMigrator {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getId(): string {
 		return 'account';
 	}
@@ -210,6 +182,7 @@ class AccountMigrator implements IMigrator, ISizeEstimationMigrator {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getDisplayName(): string {
 		return $this->l10n->t('Profile information');
 	}
@@ -217,7 +190,8 @@ class AccountMigrator implements IMigrator, ISizeEstimationMigrator {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getDescription(): string {
-		return $this->l10n->t('Profile picture, full name, email, phone number, address, website, Twitter, organisation, role, headline, biography, and whether your profile is enabled');
+		return $this->l10n->t('Profile picture, full name, email, phone number, address, website, X (formerly Twitter), organisation, role, headline, biography, and whether your profile is enabled');
 	}
 }

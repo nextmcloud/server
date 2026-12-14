@@ -1,30 +1,14 @@
 /**
- * @copyright 2023 Ferdinand Thiessen <opensource@fthiessen.de>
- *
- * @author Ferdinand Thiessen <opensource@fthiessen.de>
- *
- * @license AGPL-3.0-or-later
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 import type { DAVResultResponseProps } from 'webdav'
 import type { ServerTag, Tag } from './types.js'
 
-import { describe, it, expect } from '@jest/globals'
-import { formatTag, parseIdFromLocation, parseTags } from './utils'
+import { Folder } from '@nextcloud/files'
+import { describe, expect, it } from 'vitest'
+import { formatTag, getNodeSystemTags, parseIdFromLocation, parseTags } from './utils.ts'
 
 describe('systemtags - utils', () => {
 	describe('parseTags', () => {
@@ -53,20 +37,30 @@ describe('systemtags - utils', () => {
 				},
 			])
 		})
+
+		it('returns ids as strings', () => {
+			// The WebDAV client parses small ids as numbers and keeps larger ones as strings
+			const tags = parseTags([
+				{ props: { id: 3 } as unknown as DAVResultResponseProps },
+				{ props: { id: '187654321098765432' } as unknown as DAVResultResponseProps },
+			])
+
+			expect(tags.map((tag) => tag.id)).toEqual(['3', '187654321098765432'])
+		})
 	})
 
 	describe('parseIdFromLocation', () => {
 		it('works with simple url', () => {
 			const url = 'http://some.domain/remote.php/dav/3'
-			expect(parseIdFromLocation(url)).toEqual(3)
+			expect(parseIdFromLocation(url)).toEqual('3')
 		})
 		it('works with trailing slash', () => {
 			const url = 'http://some.domain/remote.php/dav/3/'
-			expect(parseIdFromLocation(url)).toEqual(3)
+			expect(parseIdFromLocation(url)).toEqual('3')
 		})
 		it('works with query', () => {
 			const url = 'http://some.domain/remote.php/dav/3?some-value'
-			expect(parseIdFromLocation(url)).toEqual(3)
+			expect(parseIdFromLocation(url)).toEqual('3')
 		})
 	})
 
@@ -100,6 +94,99 @@ describe('systemtags - utils', () => {
 				userAssignable: true,
 				userVisible: true,
 			})
+		})
+	})
+
+	describe('getNodeSystemTags', () => {
+		it('parses a plain tag', () => {
+			const node = new Folder({
+				owner: 'test',
+				source: 'https://example.com/remote.php/dav/files/test/folder',
+				attributes: {
+					'system-tags': {
+						'system-tag': 'tag',
+					},
+				},
+				root: '/files/test',
+			})
+			expect(getNodeSystemTags(node)).toStrictEqual(['tag'])
+		})
+
+		it('parses plain tags', () => {
+			const node = new Folder({
+				owner: 'test',
+				source: 'https://example.com/remote.php/dav/files/test/folder',
+				attributes: {
+					'system-tags': {
+						'system-tag': [
+							'tag',
+							'my-tag',
+						],
+					},
+				},
+				root: '/files/test',
+			})
+			expect(getNodeSystemTags(node)).toStrictEqual(['tag', 'my-tag'])
+		})
+
+		it('parses tag with attributes', () => {
+			const node = new Folder({
+				owner: 'test',
+				source: 'https://example.com/remote.php/dav/files/test/folder',
+				attributes: {
+					'system-tags': {
+						'system-tag': {
+							text: 'tag',
+							'@can-assign': true,
+						},
+					},
+				},
+				root: '/files/test',
+			})
+			expect(getNodeSystemTags(node)).toStrictEqual(['tag'])
+		})
+
+		it('parses tags with attributes', () => {
+			const node = new Folder({
+				owner: 'test',
+				source: 'https://example.com/remote.php/dav/files/test/folder',
+				attributes: {
+					'system-tags': {
+						'system-tag': [
+							{
+								text: 'tag',
+								'@can-assign': true,
+							},
+							{
+								text: 'my-tag',
+								'@can-assign': false,
+							},
+						],
+					},
+				},
+				root: '/files/test',
+			})
+			expect(getNodeSystemTags(node)).toStrictEqual(['tag', 'my-tag'])
+		})
+
+		it('parses tags mixed with and without attributes', () => {
+			const node = new Folder({
+				owner: 'test',
+				source: 'https://example.com/remote.php/dav/files/test/folder',
+				attributes: {
+					'system-tags': {
+						'system-tag': [
+							'tag',
+							{
+								text: 'my-tag',
+								'@can-assign': false,
+							},
+						],
+					},
+				},
+				root: '/files/test',
+			})
+			expect(getNodeSystemTags(node)).toStrictEqual(['tag', 'my-tag'])
 		})
 	})
 })

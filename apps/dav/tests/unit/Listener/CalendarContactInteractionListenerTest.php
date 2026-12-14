@@ -3,61 +3,35 @@
 declare(strict_types=1);
 
 /**
- * @copyright 2021 Christoph Wurst <christoph@winzerhof-wurst.at>
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2021 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-namespace OCA\DAV\Tests\Unit\Listener;
+
+namespace OCA\DAV\Tests\unit\Listener;
 
 use OCA\DAV\Connector\Sabre\Principal;
-use OCA\DAV\Events\CalendarObjectCreatedEvent;
 use OCA\DAV\Events\CalendarShareUpdatedEvent;
 use OCA\DAV\Listener\CalendarContactInteractionListener;
+use OCP\Calendar\Events\CalendarObjectCreatedEvent;
+use OCP\Calendar\Events\CalendarObjectUpdatedEvent;
 use OCP\Contacts\Events\ContactInteractedWithEvent;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventDispatcher;
 use OCP\IUser;
 use OCP\IUserSession;
-use OCP\Mail\IMailer;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 use Test\TestCase;
+use Test\Traits\EmailValidatorTrait;
 
 class CalendarContactInteractionListenerTest extends TestCase {
+	use EmailValidatorTrait;
 
-	/** @var IEventDispatcher|MockObject */
-	private $eventDispatcher;
-
-	/** @var IUserSession|MockObject */
-	private $userSession;
-
-	/** @var Principal|MockObject */
-	private $principalConnector;
-
-	/** @var LoggerInterface|MockObject */
-	private $logger;
-
-	/** @var IMailer|MockObject */
-	private $mailer;
-
-	/** @var CalendarContactInteractionListener */
-	private $listener;
+	private IEventDispatcher&MockObject $eventDispatcher;
+	private IUserSession&MockObject $userSession;
+	private Principal&MockObject $principalConnector;
+	private LoggerInterface&MockObject $logger;
+	private CalendarContactInteractionListener $listener;
 
 	protected function setUp(): void {
 		parent::setUp();
@@ -65,14 +39,13 @@ class CalendarContactInteractionListenerTest extends TestCase {
 		$this->eventDispatcher = $this->createMock(IEventDispatcher::class);
 		$this->userSession = $this->createMock(IUserSession::class);
 		$this->principalConnector = $this->createMock(Principal::class);
-		$this->mailer = $this->createMock(IMailer::class);
 		$this->logger = $this->createMock(LoggerInterface::class);
 
 		$this->listener = new CalendarContactInteractionListener(
 			$this->eventDispatcher,
 			$this->userSession,
 			$this->principalConnector,
-			$this->mailer,
+			$this->getEmailValidatorWithStrictEmailCheck(),
 			$this->logger
 		);
 	}
@@ -94,8 +67,8 @@ class CalendarContactInteractionListenerTest extends TestCase {
 	}
 
 	public function testParseInvalidData(): void {
-		$event = new CalendarObjectCreatedEvent(123, [], [], ['calendardata' => 'BEGIN:FOO']);
-		$user = $this->createMock(IUser::class);
+		$event = new CalendarObjectCreatedEvent(123, ['principaluri' => 'principals/users/alice'], [], ['calendardata' => 'BEGIN:FOO']);
+		$user = $this->createConfiguredMock(IUser::class, ['getUID' => 'alice']);
 		$this->userSession->expects(self::once())->method('getUser')->willReturn($user);
 		$this->eventDispatcher->expects(self::never())->method('dispatchTyped');
 		$this->logger->expects(self::once())->method('warning');
@@ -104,7 +77,7 @@ class CalendarContactInteractionListenerTest extends TestCase {
 	}
 
 	public function testParseCalendarEventWithInvalidEmail(): void {
-		$event = new CalendarObjectCreatedEvent(123, [], [], ['calendardata' => <<<EVENT
+		$event = new CalendarObjectCreatedEvent(123, ['principaluri' => 'principals/users/alice'], [], ['calendardata' => <<<EVENT
 BEGIN:VCALENDAR
 VERSION:2.0
 CALSCALE:GREGORIAN
@@ -142,7 +115,7 @@ DESCRIPTION:test
 END:VEVENT
 END:VCALENDAR
 EVENT]);
-		$user = $this->createMock(IUser::class);
+		$user = $this->createConfiguredMock(IUser::class, ['getUID' => 'alice']);
 		$this->userSession->expects(self::once())->method('getUser')->willReturn($user);
 		$this->eventDispatcher->expects(self::never())->method('dispatchTyped');
 		$this->logger->expects(self::never())->method('warning');
@@ -151,7 +124,7 @@ EVENT]);
 	}
 
 	public function testParseCalendarEvent(): void {
-		$event = new CalendarObjectCreatedEvent(123, [], [], ['calendardata' => <<<EVENT
+		$event = new CalendarObjectCreatedEvent(123, ['principaluri' => 'principals/users/alice'], [], ['calendardata' => <<<EVENT
 BEGIN:VCALENDAR
 VERSION:2.0
 CALSCALE:GREGORIAN
@@ -189,14 +162,115 @@ DESCRIPTION:test
 END:VEVENT
 END:VCALENDAR
 EVENT]);
-		$user = $this->createMock(IUser::class);
+		$user = $this->createConfiguredMock(IUser::class, ['getUID' => 'alice']);
 		$this->userSession->expects(self::once())->method('getUser')->willReturn($user);
-		$this->mailer->expects(self::once())->method('validateMailAddress')->willReturn(true);
 		$this->eventDispatcher->expects(self::once())
 			->method('dispatchTyped')
 			->with(self::equalTo((new ContactInteractedWithEvent($user))->setEmail('user@domain.tld')));
 		$this->logger->expects(self::never())->method('warning');
 
 		$this->listener->handle($event);
+	}
+
+	private const EVENT_WITH_ATTENDEE = <<<EVENT
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//IDN nextcloud.com//Calendar app 2.1.3//EN
+BEGIN:VEVENT
+DTSTAMP:20210203T130231Z
+UID:b74a0c8e-93b0-447f-aed5-b679b19e874a
+DTSTART:20210202T103000Z
+DTEND:20210202T133000Z
+SUMMARY:tes
+ORGANIZER;CN=bob:mailto:bob@domain.tld
+ATTENDEE;CN=user@domain.tld;CUTYPE=INDIVIDUAL;PARTSTAT=NEEDS-ACTION;
+ ROLE=REQ-PARTICIPANT;RSVP=FALSE:mailto:user@domain.tld
+END:VEVENT
+END:VCALENDAR
+EVENT;
+
+	public static function ownCalendarDataProvider(): array {
+		return [
+			'created' => [CalendarObjectCreatedEvent::class, 'principals/users/alice'],
+			'updated' => [CalendarObjectUpdatedEvent::class, 'principals/users/alice'],
+			'created, legacy endpoint' => [CalendarObjectCreatedEvent::class, 'principals/alice'],
+			'updated, legacy endpoint' => [CalendarObjectUpdatedEvent::class, 'principals/alice'],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('ownCalendarDataProvider')]
+	public function testEmitsForOwnCalendar(string $eventClass, string $principalUri): void {
+		$event = $this->createObjectEvent($eventClass, ['principaluri' => $principalUri]);
+		$user = $this->createConfiguredMock(IUser::class, ['getUID' => 'alice']);
+		$this->userSession->expects(self::once())->method('getUser')->willReturn($user);
+		$this->principalConnector->method('getPrincipalPrefix')->willReturn('principals');
+		$this->principalConnector->expects(self::once())
+			->method('findByUri')
+			->with('principal:principals/users/carol', 'principals')
+			->willReturn('principals/users/carol');
+		$dispatched = [];
+		$this->eventDispatcher->expects(self::exactly(2))
+			->method('dispatchTyped')
+			->willReturnCallback(function (ContactInteractedWithEvent $e) use (&$dispatched): void {
+				$dispatched[] = $e;
+			});
+
+		$this->listener->handle($event);
+
+		self::assertEquals([
+			(new ContactInteractedWithEvent($user))->setUid('carol'),
+			(new ContactInteractedWithEvent($user))->setEmail('user@domain.tld'),
+		], $dispatched);
+	}
+
+	public static function foreignCalendarDataProvider(): array {
+		return [
+			'created, no principaluri' => [CalendarObjectCreatedEvent::class, []],
+			'created, other user' => [CalendarObjectCreatedEvent::class, ['principaluri' => 'principals/users/bob']],
+			'updated, other user' => [CalendarObjectUpdatedEvent::class, ['principaluri' => 'principals/users/bob']],
+			'created, other user, legacy endpoint' => [CalendarObjectCreatedEvent::class, ['principaluri' => 'principals/bob']],
+			'created, user id prefix' => [CalendarObjectCreatedEvent::class, ['principaluri' => 'principals/users/alice2']],
+			'created, room' => [CalendarObjectCreatedEvent::class, ['principaluri' => 'principals/calendar-rooms/alice']],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('foreignCalendarDataProvider')]
+	public function testDoesNotEmitForForeignCalendar(string $eventClass, array $calendarData): void {
+		$event = $this->createObjectEvent($eventClass, $calendarData);
+		$user = $this->createConfiguredMock(IUser::class, ['getUID' => 'alice']);
+		$this->userSession->expects(self::once())->method('getUser')->willReturn($user);
+		$this->principalConnector->expects(self::never())->method('findByUri');
+		$this->eventDispatcher->expects(self::never())->method('dispatchTyped');
+
+		$this->listener->handle($event);
+	}
+
+	public function testEmitsForAddedShares(): void {
+		$event = new CalendarShareUpdatedEvent(123, ['principaluri' => 'principals/users/alice'], [], [
+			['href' => 'principal:principals/users/carol', 'commonName' => '', 'readOnly' => true],
+		], []);
+		$user = $this->createConfiguredMock(IUser::class, ['getUID' => 'alice']);
+		$this->userSession->expects(self::once())->method('getUser')->willReturn($user);
+		$this->principalConnector->method('getPrincipalPrefix')->willReturn('principals');
+		$this->principalConnector->expects(self::once())
+			->method('findByUri')
+			->with('principal:principals/users/carol', 'principals')
+			->willReturn('principals/users/carol');
+		$this->eventDispatcher->expects(self::once())
+			->method('dispatchTyped')
+			->with(self::equalTo((new ContactInteractedWithEvent($user))->setUid('carol')));
+
+		$this->listener->handle($event);
+	}
+
+	private function createObjectEvent(string $eventClass, array $calendarData): CalendarObjectCreatedEvent|CalendarObjectUpdatedEvent {
+		$shares = [
+			['href' => 'principal:principals/users/carol', 'commonName' => '', 'status' => 1, 'readOnly' => true, '{http://owncloud.org/ns}principal' => 'principals/users/carol', '{http://owncloud.org/ns}group-share' => false],
+		];
+		$objectData = ['calendardata' => self::EVENT_WITH_ATTENDEE];
+		if ($eventClass === CalendarObjectUpdatedEvent::class) {
+			return new CalendarObjectUpdatedEvent(123, $calendarData, $shares, $objectData);
+		}
+		return new CalendarObjectCreatedEvent(123, $calendarData, $shares, $objectData);
 	}
 }

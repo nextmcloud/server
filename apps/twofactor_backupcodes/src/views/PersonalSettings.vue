@@ -1,131 +1,67 @@
-<template>
-	<div>
-		<button v-if="!enabled"
-			id="generate-backup-codes"
-			:disabled="generatingCodes"
-			@click="generateBackupCodes">
-			{{ t('twofactor_backupcodes', 'Generate backup codes') }}
-			<span :class="{'icon-loading-small': generatingCodes}" />
-		</button>
-		<template v-else>
-			<p>
-				<template v-if="!haveCodes">
-					{{ t('twofactor_backupcodes', 'Backup codes have been generated. {used} of {total} codes have been used.', {used, total}) }}
-				</template>
-				<template v-else>
-					{{ t('twofactor_backupcodes', 'These are your backup codes. Please save and/or print them as you will not be able to read the codes again later') }}
-					<ul>
-						<li v-for="code in codes" :key="code" class="backup-code">
-							{{ code }}
-						</li>
-					</ul>
-					<a :href="downloadUrl"
-						class="button primary"
-						:download="downloadFilename">{{ t('twofactor_backupcodes', 'Save backup codes') }}</a>
-					<button class="button"
-						@click="printCodes">
-						{{ t('twofactor_backupcodes', 'Print backup codes') }}
-					</button>
-				</template>
-			</p>
-			<p>
-				<button id="generate-backup-codes"
-					@click="generateBackupCodes">
-					{{ t('twofactor_backupcodes', 'Regenerate backup codes') }}
-				</button>
-			</p>
-			<p>
-				<em>
-					{{ t('twofactor_backupcodes', 'If you regenerate backup codes, you automatically invalidate old codes.') }}
-				</em>
-			</p>
-		</template>
-	</div>
-</template>
+<!--
+  - SPDX-FileCopyrightText: 2018 Nextcloud GmbH and Nextcloud contributors
+  - SPDX-License-Identifier: AGPL-3.0-or-later
+-->
 
-<script>
+<script setup lang="ts">
+import { mdiRefresh } from '@mdi/js'
+import { showError } from '@nextcloud/dialogs'
+import { n, t } from '@nextcloud/l10n'
 import { confirmPassword } from '@nextcloud/password-confirmation'
-import '@nextcloud/password-confirmation/dist/style.css'
-import { print } from '../service/PrintService.js'
+import { computed, ref } from 'vue'
+import NcFormBox from '@nextcloud/vue/components/NcFormBox'
+import NcFormBoxButton from '@nextcloud/vue/components/NcFormBoxButton'
+import NcIconSvgWrapper from '@nextcloud/vue/components/NcIconSvgWrapper'
+import NcLoadingIcon from '@nextcloud/vue/components/NcLoadingIcon'
+import BackupCodesDialog from '../components/BackupCodesDialog.vue'
+import { logger } from '../service/logger.ts'
+import { useStore } from '../store/index.ts'
 
-export default {
-	name: 'PersonalSettings',
-	data() {
-		return {
-			generatingCodes: false,
-		}
-	},
-	computed: {
-		downloadUrl() {
-			if (!this.codes) {
-				return ''
-			}
-			return 'data:text/plain,' + encodeURIComponent(this.codes.reduce((prev, code) => {
-				return prev + code + '\r\n'
-			}, ''))
-		},
-		downloadFilename() {
-			const name = OC.theme.name || 'Nextcloud'
-			return name + '-backup-codes.txt'
-		},
-		enabled() {
-			return this.$store.state.enabled
-		},
-		total() {
-			return this.$store.state.total
-		},
-		used() {
-			return this.$store.state.used
-		},
-		codes() {
-			return this.$store.state.codes
-		},
-		name() {
-			return OC.theme.name || 'Nextcloud'
-		},
-		haveCodes() {
-			return this.codes && this.codes.length > 0
-		},
-	},
-	methods: {
-		generateBackupCodes() {
-			confirmPassword().then(() => {
-				// Hide old codes
-				this.generatingCodes = true
+const store = useStore()
 
-				this.$store.dispatch('generate').then(data => {
-					this.generatingCodes = false
-				}).catch(err => {
-					OC.Notification.showTemporary(t('twofactor_backupcodes', 'An error occurred while generating your backup codes'))
-					this.generatingCodes = false
-					throw err
-				})
-			}).catch(console.error.bind(this))
-		},
+// TRANSLATORS {used} is the number of used backup codes and picks the plural form, {total} is the total number of codes
+const usage = computed(() => n('twofactor_backupcodes', '{used} out of the {total} current codes has been used. Regenerating invalidates the old codes.', '{used} out of the {total} current codes have been used. Regenerating invalidates the old codes.', store.used, { used: store.used, total: store.total }))
+const generatingCodes = ref(false)
 
-		getPrintData(codes) {
-			if (!codes) {
-				return ''
-			}
-			return codes.reduce((prev, code) => {
-				return prev + code + '<br>'
-			}, '')
-		},
+/**
+ * Generate new backup codes
+ */
+async function generateBackupCodes() {
+	// Not disabled while generating, so focus stays on the row and returns there after the dialog
+	if (generatingCodes.value) {
+		return
+	}
+	await confirmPassword()
+	generatingCodes.value = true
 
-		printCodes() {
-			print(this.getPrintData(this.codes))
-		},
-	},
+	try {
+		await store.generate()
+	} catch (error) {
+		logger.error('Error generating backup codes', { error })
+		showError(t('twofactor_backupcodes', 'An error occurred while generating your backup codes'))
+	} finally {
+		generatingCodes.value = false
+	}
 }
 </script>
 
-<style scoped>
-	.backup-code {
-		font-family: monospace;
-		letter-spacing: 0.02em;
-		font-size: 1.2em;
-	}
-	.button {
-		display: inline-block;
-	}
-</style>
+<template>
+	<NcFormBox>
+		<NcFormBoxButton
+			:label="store.enabled ? t('twofactor_backupcodes', 'Regenerate backup codes') : t('twofactor_backupcodes', 'Generate backup codes')"
+			:description="store.enabled ? usage : undefined"
+			:variant="store.enabled ? 'error' : undefined"
+			@click="generateBackupCodes">
+			<template #icon>
+				<NcLoadingIcon v-if="generatingCodes" />
+				<NcIconSvgWrapper v-else :path="mdiRefresh" />
+			</template>
+		</NcFormBoxButton>
+	</NcFormBox>
+
+	<!-- Outside the form box, whose context would give the dialog buttons the row radius -->
+	<BackupCodesDialog
+		v-if="store.codes.length > 0"
+		:codes="store.codes"
+		@close="store.codes = []" />
+</template>

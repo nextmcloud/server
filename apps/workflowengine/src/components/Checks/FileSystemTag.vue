@@ -1,73 +1,54 @@
 <!--
-  - @copyright Copyright (c) 2019 Julius Härtl <jus@bitgrid.net>
-  -
-  - @author Julius Härtl <jus@bitgrid.net>
-  -
-  - @license GNU AGPL version 3 or any later version
-  -
-  - This program is free software: you can redistribute it and/or modify
-  - it under the terms of the GNU Affero General Public License as
-  - published by the Free Software Foundation, either version 3 of the
-  - License, or (at your option) any later version.
-  -
-  - This program is distributed in the hope that it will be useful,
-  - but WITHOUT ANY WARRANTY; without even the implied warranty of
-  - MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-  - GNU Affero General Public License for more details.
-  -
-  - You should have received a copy of the GNU Affero General Public License
-  - along with this program. If not, see <http://www.gnu.org/licenses/>.
-  -
-  -->
-
+  - SPDX-FileCopyrightText: 2019 Nextcloud GmbH and Nextcloud contributors
+  - SPDX-License-Identifier: AGPL-3.0-or-later
+-->
 <template>
-	<NcSelectTags v-model="newValue"
+	<NcSelectTags
+		:modelValue="currentTag"
+		:aria-label-combobox="t('workflowengine', 'Tag')"
+		:fetchTags="false"
+		:options="tags"
+		:limit="null"
 		:multiple="false"
-		@input="update" />
+		passthru
+		@update:modelValue="update" />
 </template>
 
-<script>
-import NcSelectTags from '@nextcloud/vue/dist/Components/NcSelectTags.js'
+<script setup lang="ts">
+import type { SystemTag } from '../../helpers/systemTags.ts'
 
-export default {
-	name: 'FileSystemTag',
-	components: {
-		NcSelectTags,
-	},
-	props: {
-		value: {
-			type: String,
-			default: '',
-		},
-	},
-	data() {
-		return {
-			newValue: [],
-		}
-	},
-	watch: {
-		value() {
-			this.updateValue()
-		},
-	},
-	beforeMount() {
-		this.updateValue()
-	},
-	methods: {
-		updateValue() {
-			if (this.value !== '') {
-				this.newValue = parseInt(this.value)
-			} else {
-				this.newValue = null
-			}
-		},
-		update() {
-			this.$emit('input', this.newValue || '')
-		},
-	},
+import { t } from '@nextcloud/l10n'
+import { computed, onMounted, ref } from 'vue'
+import NcSelectTags from '@nextcloud/vue/components/NcSelectTags'
+import { useCheckValue } from '../../composables/useCheckValue.ts'
+import { fetchSystemTags } from '../../helpers/systemTags.ts'
+import { logger } from '../../logger.ts'
+
+const props = withDefaults(defineProps<{ modelValue?: string }>(), { modelValue: '' })
+
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+
+const tags = ref<SystemTag[]>([])
+
+const { newValue, emitValue } = useCheckValue(
+	() => props.modelValue,
+	(value) => emit('update:modelValue', value),
+)
+
+const currentTag = computed(() => tags.value.find((tag) => tag.id === newValue.value) ?? null)
+
+/**
+ * @param tag - The selected tag, `null` when the selection was cleared
+ */
+function update(tag: SystemTag | null): void {
+	emitValue(tag?.id ?? '')
 }
+
+onMounted(async () => {
+	try {
+		tags.value = await fetchSystemTags()
+	} catch (error) {
+		logger.error('Failed to load system tags', { error })
+	}
+})
 </script>
-
-<style scoped>
-
-</style>

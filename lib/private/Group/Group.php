@@ -1,44 +1,25 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Arthur Schiwon <blizzz@arthur-schiwon.de>
- * @author Bart Visscher <bartv@thisnet.nl>
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Johannes Leuker <j.leuker@hosting.de>
- * @author John Molakvoæ <skjnldsv@protonmail.com>
- * @author Lukas Reschke <lukas@statuscode.ch>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Robin McCorkell <robin@mccorkell.me.uk>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Vincent Petry <vincent@nextcloud.com>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC\Group;
 
 use OC\Hooks\PublicEmitter;
 use OC\User\LazyUser;
+use OC\User\User;
 use OCP\EventDispatcher\IEventDispatcher;
+use OCP\Group\Backend\IAddToGroupBackend;
 use OCP\Group\Backend\ICountDisabledInGroup;
+use OCP\Group\Backend\ICountUsersBackend;
+use OCP\Group\Backend\IDeleteGroupBackend;
 use OCP\Group\Backend\IGetDisplayNameBackend;
 use OCP\Group\Backend\IHideFromCollaborationBackend;
 use OCP\Group\Backend\INamedBackend;
+use OCP\Group\Backend\IRemoveFromGroupBackend;
 use OCP\Group\Backend\ISearchableGroupBackend;
 use OCP\Group\Backend\ISetDisplayNameBackend;
 use OCP\Group\Events\BeforeGroupChangedEvent;
@@ -53,48 +34,38 @@ use OCP\GroupInterface;
 use OCP\IGroup;
 use OCP\IUser;
 use OCP\IUserManager;
+use OCP\Server;
 
 class Group implements IGroup {
-	/** @var null|string  */
-	protected $displayName;
+	/** @var User[] */
+	private array $users = [];
+	private bool $usersLoaded = false;
 
-	/** @var string */
-	private $gid;
-
-	/** @var \OC\User\User[] */
-	private $users = [];
-
-	/** @var bool */
-	private $usersLoaded;
-
-	/** @var Backend[] */
-	private $backends;
-	/** @var IEventDispatcher */
-	private $dispatcher;
-	/** @var \OC\User\Manager|IUserManager  */
-	private $userManager;
-	/** @var PublicEmitter */
-	private $emitter;
-
-	public function __construct(string $gid, array $backends, IEventDispatcher $dispatcher, IUserManager $userManager, PublicEmitter $emitter = null, ?string $displayName = null) {
-		$this->gid = $gid;
-		$this->backends = $backends;
-		$this->dispatcher = $dispatcher;
-		$this->userManager = $userManager;
-		$this->emitter = $emitter;
-		$this->displayName = $displayName;
+	public function __construct(
+		/** @var non-empty-string $gid */
+		private string $gid,
+		/** @var list<GroupInterface> */
+		private array $backends,
+		private IEventDispatcher $dispatcher,
+		private IUserManager $userManager,
+		private ?PublicEmitter $emitter = null,
+		/** @var ?non-empty-string $displayName */
+		protected ?string $displayName = null,
+	) {
 	}
 
+	#[\Override]
 	public function getGID(): string {
 		return $this->gid;
 	}
 
+	#[\Override]
 	public function getDisplayName(): string {
 		if (is_null($this->displayName)) {
 			foreach ($this->backends as $backend) {
 				if ($backend instanceof IGetDisplayNameBackend) {
 					$displayName = $backend->getDisplayName($this->gid);
-					if (trim($displayName) !== '') {
+					if ($displayName !== '') {
 						$this->displayName = $displayName;
 						return $this->displayName;
 					}
@@ -105,27 +76,29 @@ class Group implements IGroup {
 		return $this->displayName;
 	}
 
+	#[\Override]
 	public function setDisplayName(string $displayName): bool {
 		$displayName = trim($displayName);
+		$changed = false;
 		if ($displayName !== '') {
 			$this->dispatcher->dispatchTyped(new BeforeGroupChangedEvent($this, 'displayName', $displayName, $this->displayName));
+			$oldDisplayName = $this->displayName;
 			foreach ($this->backends as $backend) {
 				if (($backend instanceof ISetDisplayNameBackend)
 					&& $backend->setDisplayName($this->gid, $displayName)) {
 					$this->displayName = $displayName;
-					$this->dispatcher->dispatchTyped(new GroupChangedEvent($this, 'displayName', $displayName, ''));
-					return true;
+					$changed = true;
 				}
 			}
+		}
+		if ($changed) {
+			$this->dispatcher->dispatchTyped(new GroupChangedEvent($this, 'displayName', $displayName, $oldDisplayName));
+			return true;
 		}
 		return false;
 	}
 
-	/**
-	 * get all users in the group
-	 *
-	 * @return \OC\User\User[]
-	 */
+	#[\Override]
 	public function getUsers(): array {
 		if ($this->usersLoaded) {
 			return $this->users;
@@ -153,6 +126,7 @@ class Group implements IGroup {
 	 * @param IUser $user
 	 * @return bool
 	 */
+	#[\Override]
 	public function inGroup(IUser $user): bool {
 		if (isset($this->users[$user->getUID()])) {
 			return true;
@@ -171,6 +145,7 @@ class Group implements IGroup {
 	 *
 	 * @param IUser $user
 	 */
+	#[\Override]
 	public function addUser(IUser $user): void {
 		if ($this->inGroup($user)) {
 			return;
@@ -183,16 +158,11 @@ class Group implements IGroup {
 		}
 		foreach ($this->backends as $backend) {
 			if ($backend->implementsActions(\OC\Group\Backend::ADD_TO_GROUP)) {
+				/** @var IAddToGroupBackend $backend */
 				$backend->addToGroup($user->getUID(), $this->gid);
-				if ($this->users) {
-					$this->users[$user->getUID()] = $user;
-				}
+				$this->users[$user->getUID()] = $user;
 
 				$this->dispatcher->dispatchTyped(new UserAddedEvent($this, $user));
-
-				if ($this->emitter) {
-					$this->emitter->emit('\OC\Group', 'postAddUser', [$this, $user]);
-				}
 				return;
 			}
 		}
@@ -201,6 +171,7 @@ class Group implements IGroup {
 	/**
 	 * remove a user from the group
 	 */
+	#[\Override]
 	public function removeUser(IUser $user): void {
 		$result = false;
 		$this->dispatcher->dispatchTyped(new BeforeUserRemovedEvent($this, $user));
@@ -208,16 +179,14 @@ class Group implements IGroup {
 			$this->emitter->emit('\OC\Group', 'preRemoveUser', [$this, $user]);
 		}
 		foreach ($this->backends as $backend) {
-			if ($backend->implementsActions(\OC\Group\Backend::REMOVE_FROM_GOUP) and $backend->inGroup($user->getUID(), $this->gid)) {
+			if ($backend->implementsActions(\OC\Group\Backend::REMOVE_FROM_GOUP) && $backend->inGroup($user->getUID(), $this->gid)) {
+				/** @var IRemoveFromGroupBackend $backend */
 				$backend->removeFromGroup($user->getUID(), $this->gid);
 				$result = true;
 			}
 		}
 		if ($result) {
 			$this->dispatcher->dispatchTyped(new UserRemovedEvent($this, $user));
-			if ($this->emitter) {
-				$this->emitter->emit('\OC\Group', 'postRemoveUser', [$this, $user]);
-			}
 			if ($this->users) {
 				foreach ($this->users as $index => $groupUser) {
 					if ($groupUser->getUID() === $user->getUID()) {
@@ -233,6 +202,7 @@ class Group implements IGroup {
 	 * Search for users in the group by userid or display name
 	 * @return IUser[]
 	 */
+	#[\Override]
 	public function searchUsers(string $search, ?int $limit = null, ?int $offset = null): array {
 		$users = [];
 		foreach ($this->backends as $backend) {
@@ -240,14 +210,14 @@ class Group implements IGroup {
 				$users += $backend->searchInGroup($this->gid, $search, $limit ?? -1, $offset ?? 0);
 			} else {
 				$userIds = $backend->usersInGroup($this->gid, $search, $limit ?? -1, $offset ?? 0);
-				$userManager = \OCP\Server::get(IUserManager::class);
+				$userManager = Server::get(IUserManager::class);
 				foreach ($userIds as $userId) {
 					if (!isset($users[$userId])) {
 						$users[$userId] = new LazyUser($userId, $userManager);
 					}
 				}
 			}
-			if (!is_null($limit) and $limit <= 0) {
+			if (!is_null($limit) && $limit <= 0) {
 				return $users;
 			}
 		}
@@ -260,10 +230,12 @@ class Group implements IGroup {
 	 * @param string $search
 	 * @return int|bool
 	 */
+	#[\Override]
 	public function count($search = ''): int|bool {
 		$users = false;
 		foreach ($this->backends as $backend) {
 			if ($backend->implementsActions(\OC\Group\Backend::COUNT_USERS)) {
+				/** @var ICountUsersBackend $backend */
 				if ($users === false) {
 					//we could directly add to a bool variable, but this would
 					//be ugly
@@ -280,6 +252,7 @@ class Group implements IGroup {
 	 *
 	 * @return int|bool
 	 */
+	#[\Override]
 	public function countDisabled(): int|bool {
 		$users = false;
 		foreach ($this->backends as $backend) {
@@ -304,7 +277,8 @@ class Group implements IGroup {
 	 * @return IUser[]
 	 * @deprecated 27.0.0 Use searchUsers instead (same implementation)
 	 */
-	public function searchDisplayName(string $search, int $limit = null, int $offset = null): array {
+	#[\Override]
+	public function searchDisplayName(string $search, ?int $limit = null, ?int $offset = null): array {
 		return $this->searchUsers($search, $limit, $offset);
 	}
 
@@ -313,6 +287,7 @@ class Group implements IGroup {
 	 *
 	 * @return string[]
 	 */
+	#[\Override]
 	public function getBackendNames(): array {
 		$backends = [];
 		foreach ($this->backends as $backend) {
@@ -331,6 +306,7 @@ class Group implements IGroup {
 	 *
 	 * @return bool
 	 */
+	#[\Override]
 	public function delete(): bool {
 		// Prevent users from deleting group admin
 		if ($this->getGID() === 'admin') {
@@ -344,14 +320,12 @@ class Group implements IGroup {
 		}
 		foreach ($this->backends as $backend) {
 			if ($backend->implementsActions(\OC\Group\Backend::DELETE_GROUP)) {
+				/** @var IDeleteGroupBackend $backend */
 				$result = $result || $backend->deleteGroup($this->gid);
 			}
 		}
 		if ($result) {
 			$this->dispatcher->dispatchTyped(new GroupDeletedEvent($this));
-			if ($this->emitter) {
-				$this->emitter->emit('\OC\Group', 'postDelete', [$this]);
-			}
 		}
 		return $result;
 	}
@@ -359,7 +333,7 @@ class Group implements IGroup {
 	/**
 	 * returns all the Users from an array that really exists
 	 * @param string[] $userIds an array containing user IDs
-	 * @return \OC\User\User[] an Array with the userId as Key and \OC\User\User as value
+	 * @return array<string, IUser> an Array with the userId as Key and \OC\User\User as value
 	 */
 	private function getVerifiedUsers(array $userIds): array {
 		$users = [];
@@ -376,6 +350,7 @@ class Group implements IGroup {
 	 * @return bool
 	 * @since 14.0.0
 	 */
+	#[\Override]
 	public function canRemoveUser(): bool {
 		foreach ($this->backends as $backend) {
 			if ($backend->implementsActions(GroupInterface::REMOVE_FROM_GOUP)) {
@@ -389,6 +364,7 @@ class Group implements IGroup {
 	 * @return bool
 	 * @since 14.0.0
 	 */
+	#[\Override]
 	public function canAddUser(): bool {
 		foreach ($this->backends as $backend) {
 			if ($backend->implementsActions(GroupInterface::ADD_TO_GROUP)) {
@@ -402,9 +378,10 @@ class Group implements IGroup {
 	 * @return bool
 	 * @since 16.0.0
 	 */
+	#[\Override]
 	public function hideFromCollaboration(): bool {
 		return array_reduce($this->backends, function (bool $hide, GroupInterface $backend) {
-			return $hide | ($backend instanceof IHideFromCollaborationBackend && $backend->hideGroup($this->gid));
+			return $hide || ($backend instanceof IHideFromCollaborationBackend && $backend->hideGroup($this->gid));
 		}, false);
 	}
 }

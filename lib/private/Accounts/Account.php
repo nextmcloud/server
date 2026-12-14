@@ -3,28 +3,10 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2018 Julius Härtl <jus@bitgrid.net>
- *
- * @author Arthur Schiwon <blizzz@arthur-schiwon.de>
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Julius Härtl <jus@bitgrid.net>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2018 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\Accounts;
 
 use Generator;
@@ -46,6 +28,7 @@ class Account implements IAccount {
 	) {
 	}
 
+	#[\Override]
 	public function setProperty(string $property, string $value, string $scope, string $verified, string $verificationData = ''): IAccount {
 		if ($this->isCollection($property)) {
 			throw new \InvalidArgumentException('setProperty cannot set an IAccountsPropertyCollection');
@@ -54,6 +37,7 @@ class Account implements IAccount {
 		return $this;
 	}
 
+	#[\Override]
 	public function getProperty(string $property): IAccountProperty {
 		if ($this->isCollection($property)) {
 			throw new \InvalidArgumentException('getProperty cannot retrieve an IAccountsPropertyCollection');
@@ -64,12 +48,14 @@ class Account implements IAccount {
 		return $this->properties[$property];
 	}
 
+	#[\Override]
 	public function getProperties(): array {
 		return array_filter($this->properties, function ($obj) {
 			return $obj instanceof IAccountProperty;
 		});
 	}
 
+	#[\Override]
 	public function setAllPropertiesFromJson(array $properties): IAccount {
 		foreach ($properties as $propertyName => $propertyObject) {
 			if ($this->isCollection($propertyName)) {
@@ -92,6 +78,7 @@ class Account implements IAccount {
 		return $this;
 	}
 
+	#[\Override]
 	public function getAllProperties(): Generator {
 		foreach ($this->properties as $propertyObject) {
 			if ($propertyObject instanceof IAccountProperty) {
@@ -104,7 +91,8 @@ class Account implements IAccount {
 		}
 	}
 
-	public function getFilteredProperties(string $scope = null, string $verified = null): array {
+	#[\Override]
+	public function getFilteredProperties(?string $scope = null, ?string $verified = null): array {
 		$result = $incrementals = [];
 		/** @var IAccountProperty $obj */
 		foreach ($this->getAllProperties() as $obj) {
@@ -125,6 +113,7 @@ class Account implements IAccount {
 	}
 
 	/** @return array<string, IAccountProperty|array<int, IAccountProperty>> */
+	#[\Override]
 	public function jsonSerialize(): array {
 		$properties = $this->properties;
 		foreach ($properties as $propertyName => $propertyObject) {
@@ -136,15 +125,18 @@ class Account implements IAccount {
 		return $properties;
 	}
 
+	#[\Override]
 	public function getUser(): IUser {
 		return $this->user;
 	}
 
+	#[\Override]
 	public function setPropertyCollection(IAccountPropertyCollection $propertyCollection): IAccount {
 		$this->properties[$propertyCollection->getName()] = $propertyCollection;
 		return $this;
 	}
 
+	#[\Override]
 	public function getPropertyCollection(string $propertyCollectionName): IAccountPropertyCollection {
 		if (!$this->isCollection($propertyCollectionName)) {
 			throw new PropertyDoesNotExistException($propertyCollectionName);

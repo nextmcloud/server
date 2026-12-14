@@ -1,35 +1,19 @@
 <?php
 
 declare(strict_types=1);
-
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC;
 
 use OC\AppFramework\App;
 use OC\AppFramework\DependencyInjection\DIContainer;
+use OC\AppFramework\QueryException;
 use OC\AppFramework\Utility\SimpleContainer;
-use OCP\AppFramework\QueryException;
+use Psr\Container\ContainerExceptionInterface;
 use function explode;
 use function strtolower;
 
@@ -42,7 +26,7 @@ class ServerContainer extends SimpleContainer {
 	/** @var DIContainer[] */
 	protected $appContainers;
 
-	/** @var string[] */
+	/** @var array<string,true> */
 	protected $hasNoAppContainer;
 
 	/** @var string[] */
@@ -63,9 +47,7 @@ class ServerContainer extends SimpleContainer {
 	 * @param string $appNamespace
 	 */
 	public function registerNamespace(string $appName, string $appNamespace): void {
-		// Cut of OCA\ and lowercase
-		$appNamespace = strtolower(substr($appNamespace, strrpos($appNamespace, '\\') + 1));
-		$this->namespaces[$appNamespace] = $appName;
+		$this->namespaces[strtolower($appNamespace)] = $appName;
 	}
 
 	/**
@@ -73,17 +55,17 @@ class ServerContainer extends SimpleContainer {
 	 * @param DIContainer $container
 	 */
 	public function registerAppContainer(string $appName, DIContainer $container): void {
-		$this->appContainers[strtolower(App::buildAppNamespace($appName, ''))] = $container;
+		$this->appContainers[strtolower(App::buildAppNamespace($appName))] = $container;
 	}
 
 	/**
 	 * @param string $appName
 	 * @return DIContainer
-	 * @throws QueryException
+	 * @throws ContainerExceptionInterface
 	 */
 	public function getRegisteredAppContainer(string $appName): DIContainer {
-		if (isset($this->appContainers[strtolower(App::buildAppNamespace($appName, ''))])) {
-			return $this->appContainers[strtolower(App::buildAppNamespace($appName, ''))];
+		if (isset($this->appContainers[strtolower(App::buildAppNamespace($appName))])) {
+			return $this->appContainers[strtolower(App::buildAppNamespace($appName))];
 		}
 
 		throw new QueryException();
@@ -93,20 +75,23 @@ class ServerContainer extends SimpleContainer {
 	 * @param string $namespace
 	 * @param string $sensitiveNamespace
 	 * @return DIContainer
-	 * @throws QueryException
+	 * @throws ContainerExceptionInterface
 	 */
-	protected function getAppContainer(string $namespace, string $sensitiveNamespace): DIContainer {
+	protected function getAppContainer(string $sensitiveNamespace): DIContainer {
+		$namespace = strtolower($sensitiveNamespace);
 		if (isset($this->appContainers[$namespace])) {
 			return $this->appContainers[$namespace];
 		}
 
 		if (isset($this->namespaces[$namespace])) {
 			if (!isset($this->hasNoAppContainer[$namespace])) {
-				$applicationClassName = 'OCA\\' . $sensitiveNamespace . '\\AppInfo\\Application';
+				$applicationClassName = $sensitiveNamespace . '\\AppInfo\\Application';
 				if (class_exists($applicationClassName)) {
+					/* The application constructor will register the container, see App::__construct */
 					$app = new $applicationClassName();
 					if (isset($this->appContainers[$namespace])) {
-						$this->appContainers[$namespace]->offsetSet($applicationClassName, $app);
+						$this->appContainers[$namespace]->setInInternalContainer($applicationClassName, $app);
+						/** @psalm-suppress NoValue false-positive (see comment above) */
 						return $this->appContainers[$namespace];
 					}
 				}
@@ -118,6 +103,7 @@ class ServerContainer extends SimpleContainer {
 		throw new QueryException();
 	}
 
+	#[\Override]
 	public function has($id, bool $noRecursion = false): bool {
 		if (!$noRecursion && ($appContainer = $this->getAppContainerForService($id)) !== null) {
 			return $appContainer->has($id);
@@ -129,48 +115,22 @@ class ServerContainer extends SimpleContainer {
 	/**
 	 * @template T
 	 * @param class-string<T>|string $name
+	 * @param list<class-string> $chain
 	 * @return T|mixed
 	 * @psalm-template S as class-string<T>|string
 	 * @psalm-param S $name
 	 * @psalm-return (S is class-string<T> ? T : mixed)
-	 * @throws QueryException
-	 * @deprecated 20.0.0 use \Psr\Container\ContainerInterface::get
+	 * @throws ContainerExceptionInterface
 	 */
-	public function query(string $name, bool $autoload = true) {
-		$name = $this->sanitizeName($name);
-
-		if (str_starts_with($name, 'OCA\\')) {
-			// Skip server container query for app namespace classes
-			try {
-				return parent::query($name, false);
-			} catch (QueryException $e) {
-				// Continue with general autoloading then
-			}
-		}
-
-		// In case the service starts with OCA\ we try to find the service in
-		// the apps container first.
+	#[\Override]
+	protected function query(string $name, bool $autoload = true, array $chain = []): mixed {
+		$name = $this->resolveAlias($name);
+		// In case the service starts with OCA\ we try to find the service in the apps container.
 		if (($appContainer = $this->getAppContainerForService($name)) !== null) {
-			try {
-				return $appContainer->queryNoFallback($name);
-			} catch (QueryException $e) {
-				// Didn't find the service or the respective app container
-				// In this case the service won't be part of the core container,
-				// so we can throw directly
-				throw $e;
-			}
-		} elseif (str_starts_with($name, 'OC\\Settings\\') && substr_count($name, '\\') >= 3) {
-			$segments = explode('\\', $name);
-			try {
-				$appContainer = $this->getAppContainer(strtolower($segments[1]), $segments[1]);
-				return $appContainer->queryNoFallback($name);
-			} catch (QueryException $e) {
-				// Didn't find the service or the respective app container,
-				// ignore it and fall back to the core container.
-			}
+			return $appContainer->query($name, $autoload, $chain, fallback:false);
 		}
 
-		return parent::query($name, $autoload);
+		return parent::query($name, $autoload, $chain);
 	}
 
 	/**
@@ -184,9 +144,9 @@ class ServerContainer extends SimpleContainer {
 		}
 
 		try {
-			[,$namespace,] = explode('\\', $id);
-			return $this->getAppContainer(strtolower($namespace), $namespace);
-		} catch (QueryException $e) {
+			[,$namespace,] = explode('\\', $id, 3);
+			return $this->getAppContainer('OCA\\' . $namespace);
+		} catch (ContainerExceptionInterface $e) {
 			return null;
 		}
 	}

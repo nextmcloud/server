@@ -1,33 +1,18 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Lukas Reschke <lukas@statuscode.ch>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\DAV\Connector\Sabre;
 
+use OCP\AppFramework\Http;
 use Sabre\DAV\INode;
 use Sabre\DAV\Locks\LockInfo;
 use Sabre\DAV\PropFind;
+use Sabre\DAV\Server;
 use Sabre\DAV\ServerPlugin;
 use Sabre\DAV\Xml\Property\LockDiscovery;
 use Sabre\DAV\Xml\Property\SupportedLock;
@@ -47,11 +32,12 @@ use Sabre\HTTP\ResponseInterface;
  * @package OCA\DAV\Connector\Sabre
  */
 class FakeLockerPlugin extends ServerPlugin {
-	/** @var \Sabre\DAV\Server */
+	/** @var Server */
 	private $server;
 
 	/** {@inheritDoc} */
-	public function initialize(\Sabre\DAV\Server $server) {
+	#[\Override]
+	public function initialize(Server $server) {
 		$this->server = $server;
 		$this->server->on('method:LOCK', [$this, 'fakeLockProvider'], 1);
 		$this->server->on('method:UNLOCK', [$this, 'fakeUnlockProvider'], 1);
@@ -65,6 +51,7 @@ class FakeLockerPlugin extends ServerPlugin {
 	 * @param string $path
 	 * @return string[]
 	 */
+	#[\Override]
 	public function getHTTPMethods($path) {
 		return [
 			'LOCK',
@@ -77,6 +64,7 @@ class FakeLockerPlugin extends ServerPlugin {
 	 *
 	 * @return integer[]
 	 */
+	#[\Override]
 	public function getFeatures() {
 		return [2];
 	}
@@ -108,7 +96,7 @@ class FakeLockerPlugin extends ServerPlugin {
 			if (isset($fileCondition['tokens'])) {
 				foreach ($fileCondition['tokens'] as &$token) {
 					if (isset($token['token'])) {
-						if (substr($token['token'], 0, 16) === 'opaquelocktoken:') {
+						if (str_starts_with($token['token'], 'opaquelocktoken:')) {
 							$token['validToken'] = true;
 						}
 					}
@@ -129,15 +117,15 @@ class FakeLockerPlugin extends ServerPlugin {
 		$lockInfo = new LockInfo();
 		$lockInfo->token = md5($request->getPath());
 		$lockInfo->uri = $request->getPath();
-		$lockInfo->depth = \Sabre\DAV\Server::DEPTH_INFINITY;
+		$lockInfo->depth = Server::DEPTH_INFINITY;
 		$lockInfo->timeout = 1800;
 
 		$body = $this->server->xml->write('{DAV:}prop', [
-			'{DAV:}lockdiscovery' =>
-					new LockDiscovery([$lockInfo])
+			'{DAV:}lockdiscovery'
+					=> new LockDiscovery([$lockInfo])
 		]);
 
-		$response->setStatus(200);
+		$response->setStatus(Http::STATUS_OK);
 		$response->setBody($body);
 
 		return false;
@@ -152,7 +140,7 @@ class FakeLockerPlugin extends ServerPlugin {
 	 */
 	public function fakeUnlockProvider(RequestInterface $request,
 		ResponseInterface $response) {
-		$response->setStatus(204);
+		$response->setStatus(Http::STATUS_NO_CONTENT);
 		$response->setHeader('Content-Length', '0');
 		return false;
 	}

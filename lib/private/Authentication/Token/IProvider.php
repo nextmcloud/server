@@ -3,30 +3,11 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Lukas Reschke <lukas@statuscode.ch>
- * @author Marcel Waldvogel <marcel.waldvogel@uni-konstanz.de>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC\Authentication\Token;
 
 use OC\Authentication\Exceptions\PasswordlessTokenException;
@@ -55,7 +36,10 @@ interface IProvider {
 		?string $password,
 		string $name,
 		int $type = OCPIToken::TEMPORARY_TOKEN,
-		int $remember = OCPIToken::DO_NOT_REMEMBER): OCPIToken;
+		int $remember = OCPIToken::DO_NOT_REMEMBER,
+		?array $scope = null,
+		?int $expires = null,
+	): OCPIToken;
 
 	/**
 	 * Get a token by token id
@@ -141,6 +125,15 @@ interface IProvider {
 	public function getTokenByUser(string $uid): array;
 
 	/**
+	 * Get every token of a user, without the limit of getTokenByUser()
+	 *
+	 * Tokens may be deleted or updated while iterating.
+	 *
+	 * @return iterable<OCPIToken>
+	 */
+	public function getAllTokensByUser(string $uid): iterable;
+
+	/**
 	 * Get the (unencrypted) password of the given token
 	 *
 	 * @param OCPIToken $savedToken
@@ -162,12 +155,13 @@ interface IProvider {
 	public function setPassword(OCPIToken $token, string $tokenId, string $password);
 
 	/**
-	 * Rotate the token. Useful for for example oauth tokens
+	 * Rotate the token. Useful for example oauth tokens
 	 *
 	 * @param OCPIToken $token
 	 * @param string $oldTokenId
 	 * @param string $newTokenId
-	 * @return OCPIToken
+	 * @return OCPIToken the rotated token as it is stored, not necessarily the given instance
+	 * @throws InvalidTokenException when the token does not exist (anymore)
 	 * @throws \RuntimeException when OpenSSL reports a problem
 	 */
 	public function rotate(OCPIToken $token, string $oldTokenId, string $newTokenId): OCPIToken;
@@ -181,10 +175,8 @@ interface IProvider {
 	public function markPasswordInvalid(OCPIToken $token, string $tokenId);
 
 	/**
-	 * Update all the passwords of $uid if required
-	 *
-	 * @param string $uid
-	 * @param string $password
+	 * Update all the app passwords of $uid if required
+	 * Session tokens that were created with a different password are invalidated
 	 */
 	public function updatePasswords(string $uid, string $password);
 }

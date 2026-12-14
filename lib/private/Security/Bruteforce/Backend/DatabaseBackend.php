@@ -3,41 +3,28 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2023 Joas Schilling <coding@schilljs.com>
- *
- * @author Joas Schilling <coding@schilljs.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\Security\Bruteforce\Backend;
 
 use OCP\IDBConnection;
+use Psr\Log\LoggerInterface;
 
 class DatabaseBackend implements IBackend {
-	private const TABLE_NAME = 'bruteforce_attempts';
+	private const string TABLE_NAME = 'bruteforce_attempts';
 
 	public function __construct(
 		private IDBConnection $db,
+		private readonly LoggerInterface $logger,
 	) {
 	}
 
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function getAttempts(
 		string $ipSubnet,
 		int $maxAgeTimestamp,
@@ -54,20 +41,22 @@ class DatabaseBackend implements IBackend {
 			$query->andWhere($query->expr()->eq('action', $query->createNamedParameter($action)));
 
 			if ($metadata !== null) {
-				$query->andWhere($query->expr()->eq('metadata', $query->createNamedParameter(json_encode($metadata))));
+				$trimmedMetaData = $this->hashMetaData($metadata);
+				$query->andWhere($query->expr()->eq('metadata', $query->createNamedParameter($trimmedMetaData)));
 			}
 		}
 
 		$result = $query->executeQuery();
-		$row = $result->fetch();
+		$row = $result->fetchAssociative();
 		$result->closeCursor();
 
-		return (int) $row['attempts'];
+		return (int)$row['attempts'];
 	}
 
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function resetAttempts(
 		string $ipSubnet,
 		?string $action = null,
@@ -81,7 +70,8 @@ class DatabaseBackend implements IBackend {
 			$query->andWhere($query->expr()->eq('action', $query->createNamedParameter($action)));
 
 			if ($metadata !== null) {
-				$query->andWhere($query->expr()->eq('metadata', $query->createNamedParameter(json_encode($metadata))));
+				$trimmedMetaData = $this->hashMetaData($metadata);
+				$query->andWhere($query->expr()->eq('metadata', $query->createNamedParameter($trimmedMetaData)));
 			}
 		}
 
@@ -91,6 +81,7 @@ class DatabaseBackend implements IBackend {
 	/**
 	 * {@inheritDoc}
 	 */
+	#[\Override]
 	public function registerAttempt(
 		string $ip,
 		string $ipSubnet,
@@ -102,15 +93,28 @@ class DatabaseBackend implements IBackend {
 			'ip' => $ip,
 			'subnet' => $ipSubnet,
 			'action' => $action,
-			'metadata' => json_encode($metadata),
+			'metadata' => $metadata,
 			'occurred' => $timestamp,
 		];
 
 		$qb = $this->db->getQueryBuilder();
 		$qb->insert(self::TABLE_NAME);
 		foreach ($values as $column => $value) {
+			if ($column === 'metadata') {
+				$value = $this->hashMetaData($value);
+			}
 			$qb->setValue($column, $qb->createNamedParameter($value));
 		}
 		$qb->executeStatement();
+	}
+
+	private function hashMetaData(array $metadata): string {
+		try {
+			$data = json_encode($metadata, JSON_THROW_ON_ERROR);
+		} catch (\JsonException $e) {
+			$this->logger->info('Invalid metadata passed to bruteforce backend', ['exception' => $e]);
+			$data = 'INVALID';
+		}
+		return \hash('sha1', $data);
 	}
 }

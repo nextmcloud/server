@@ -3,225 +3,124 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2016 Lukas Reschke <lukas@statuscode.ch>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace Test\Security\Bruteforce;
 
-use OC\Security\Bruteforce\Backend\DatabaseBackend;
+use OC\Security\Bruteforce\Backend\IBackend;
 use OC\Security\Bruteforce\Throttler;
-use OCP\AppFramework\Utility\ITimeFactory;
+use OC\Security\Ip\BruteforceAllowList;
+use OCP\EventDispatcher\IEventDispatcher;
 use OCP\IConfig;
-use OCP\IDBConnection;
-use Psr\Log\LoggerInterface;
+use OCP\Log\Audit\CriticalActionPerformedEvent;
+use OCP\Security\Bruteforce\IThrottler;
+use OCP\Security\ICrypto;
 use Test\TestCase;
 
-/**
- * Based on the unit tests from Paragonie's Airship CMS
- * Ref: https://github.com/paragonie/airship/blob/7e5bad7e3c0fbbf324c11f963fd1f80e59762606/test/unit/Engine/Security/AirBrakeTest.php
- *
- * @package Test\Security\Bruteforce
- */
 class ThrottlerTest extends TestCase {
-	/** @var Throttler */
-	private $throttler;
-	/** @var IDBConnection */
-	private $dbConnection;
-	/** @var ITimeFactory */
-	private $timeFactory;
-	/** @var LoggerInterface */
-	private $logger;
-	/** @var IConfig|\PHPUnit\Framework\MockObject\MockObject */
-	private $config;
+	private Throttler $throttler;
 
+	#[\Override]
 	protected function setUp(): void {
-		$this->dbConnection = $this->createMock(IDBConnection::class);
-		$this->timeFactory = $this->createMock(ITimeFactory::class);
-		$this->logger = $this->createMock(LoggerInterface::class);
-		$this->config = $this->createMock(IConfig::class);
-
-		$this->throttler = new Throttler(
-			$this->timeFactory,
-			$this->logger,
-			$this->config,
-			new DatabaseBackend($this->dbConnection)
-		);
 		parent::setUp();
+
+		$this->throttler = $this->createInstanceWithMocks(Throttler::class);
 	}
 
-	public function dataIsIPWhitelisted() {
-		return [
-			[
-				'10.10.10.10',
-				[
-					'whitelist_0' => '10.10.10.0/24',
-				],
-				true,
-			],
-			[
-				'10.10.10.10',
-				[
-					'whitelist_0' => '192.168.0.0/16',
-				],
-				false,
-			],
-			[
-				'10.10.10.10',
-				[
-					'whitelist_0' => '192.168.0.0/16',
-					'whitelist_1' => '10.10.10.0/24',
-				],
-				true,
-			],
-			[
-				'10.10.10.10',
-				[
-					'whitelist_0' => '10.10.10.11/31',
-				],
-				true,
-			],
-			[
-				'10.10.10.10',
-				[
-					'whitelist_0' => '10.10.10.9/31',
-				],
-				false,
-			],
-			[
-				'10.10.10.10',
-				[
-					'whitelist_0' => '10.10.10.15/29',
-				],
-				true,
-			],
-			[
-				'dead:beef:cafe::1',
-				[
-					'whitelist_0' => '192.168.0.0/16',
-					'whitelist_1' => '10.10.10.0/24',
-					'whitelist_2' => 'deaf:beef:cafe:1234::/64'
-				],
-				false,
-			],
-			[
-				'dead:beef:cafe::1',
-				[
-					'whitelist_0' => '192.168.0.0/16',
-					'whitelist_1' => '10.10.10.0/24',
-					'whitelist_2' => 'deaf:beef::/64'
-				],
-				false,
-			],
-			[
-				'dead:beef:cafe::1',
-				[
-					'whitelist_0' => '192.168.0.0/16',
-					'whitelist_1' => '10.10.10.0/24',
-					'whitelist_2' => 'deaf:cafe::/8'
-				],
-				true,
-			],
-			[
-				'dead:beef:cafe::1111',
-				[
-					'whitelist_0' => 'dead:beef:cafe::1100/123',
-
-				],
-				true,
-			],
-			[
-				'invalid',
-				[],
-				false,
-			],
-		];
-	}
-
-	/**
-	 * @param string $ip
-	 * @param string[] $whitelists
-	 * @param bool $isWhiteListed
-	 * @param bool $enabled
-	 */
-	private function isIpWhiteListedHelper($ip,
-		$whitelists,
-		$isWhiteListed,
-		$enabled) {
-		$this->config->method('getAppKeys')
-			->with($this->equalTo('bruteForce'))
-			->willReturn(array_keys($whitelists));
-		$this->config
-			->expects($this->once())
-			->method('getSystemValueBool')
+	public function testRegisterAttemptFromAllowListedIp(): void {
+		$this->getAutoMock(IConfig::class)->method('getSystemValueBool')
 			->with('auth.bruteforce.protection.enabled', true)
-			->willReturn($enabled);
+			->willReturn(true);
+		$this->getAutoMock(BruteforceAllowList::class)->method('isBypassListed')
+			->with('10.10.10.10')
+			->willReturn(true);
 
-		$this->config->method('getAppValue')
-			->willReturnCallback(function ($app, $key, $default) use ($whitelists) {
-				if ($app !== 'bruteForce') {
-					return $default;
-				}
-				if (isset($whitelists[$key])) {
-					return $whitelists[$key];
-				}
-				return $default;
-			});
+		$this->getAutoMock(IEventDispatcher::class)->expects($this->once())
+			->method('dispatchTyped')
+			->with(new CriticalActionPerformedEvent(
+				'Bruteforce attempt from "{ip}" detected for action "{action}" not throttled due to allow-list.',
+				['ip' => '10.10.10.10', 'action' => 'login'],
+				false,
+				'auth.bruteforce.bypassed',
+			));
+		$this->getAutoMock(IBackend::class)->expects($this->never())
+			->method('registerAttempt');
 
-		$this->assertSame(
-			($enabled === false) ? true : $isWhiteListed,
-			self::invokePrivate($this->throttler, 'isBypassListed', [$ip])
-		);
+		$this->throttler->registerAttempt('login', '10.10.10.10');
 	}
 
-	/**
-	 * @dataProvider dataIsIPWhitelisted
-	 *
-	 * @param string $ip
-	 * @param string[] $whitelists
-	 * @param bool $isWhiteListed
-	 */
-	public function testIsIpWhiteListedWithEnabledProtection($ip,
-		$whitelists,
-		$isWhiteListed) {
-		$this->isIpWhiteListedHelper(
-			$ip,
-			$whitelists,
-			$isWhiteListed,
-			true
-		);
+	public function testRegisterAttempt(): void {
+		$this->getAutoMock(IConfig::class)->method('getSystemValueBool')
+			->with('auth.bruteforce.protection.enabled', true)
+			->willReturn(true);
+		$this->getAutoMock(BruteforceAllowList::class)->method('isBypassListed')
+			->with('10.10.10.10')
+			->willReturn(false);
+
+		$this->getAutoMock(IEventDispatcher::class)->expects($this->never())
+			->method('dispatchTyped');
+		$this->getAutoMock(IBackend::class)->expects($this->once())
+			->method('registerAttempt')
+			->with('10.10.10.10', '10.10.10.10/32', $this->anything(), 'login', []);
+
+		$this->throttler->registerAttempt('login', '10.10.10.10');
 	}
 
-	/**
-	 * @dataProvider dataIsIPWhitelisted
-	 *
-	 * @param string $ip
-	 * @param string[] $whitelists
-	 * @param bool $isWhiteListed
-	 */
-	public function testIsIpWhiteListedWithDisabledProtection($ip,
-		$whitelists,
-		$isWhiteListed) {
-		$this->isIpWhiteListedHelper(
-			$ip,
-			$whitelists,
-			$isWhiteListed,
-			false
-		);
+	public function testRegisterAttemptWithProtectionDisabled(): void {
+		$this->getAutoMock(IConfig::class)->method('getSystemValueBool')
+			->with('auth.bruteforce.protection.enabled', true)
+			->willReturn(false);
+
+		$this->getAutoMock(IEventDispatcher::class)->expects($this->never())
+			->method('dispatchTyped');
+		$this->getAutoMock(IBackend::class)->expects($this->never())
+			->method('registerAttempt');
+
+		$this->throttler->registerAttempt('login', '10.10.10.10');
+	}
+
+	public function testGetAttemptsAfterResetDelay(): void {
+		$this->getAutoMock(IConfig::class)->method('getSystemValueBool')
+			->with('auth.bruteforce.protection.enabled', true)
+			->willReturn(true);
+		$this->getAutoMock(BruteforceAllowList::class)->method('isBypassListed')
+			->with('10.10.10.10')
+			->willReturn(false);
+
+		$this->getAutoMock(IBackend::class)->expects($this->once())
+			->method('resetAttempts')
+			->with('10.10.10.10/32', 'login', ['user' => 'bob']);
+		$this->getAutoMock(IBackend::class)->expects($this->once())
+			->method('getAttempts')
+			->with('10.10.10.10/32', $this->anything(), 'login')
+			->willReturn(11);
+
+		$this->throttler->resetDelay('10.10.10.10', 'login', ['user' => 'bob']);
+		$this->assertSame(11, $this->throttler->getAttempts('10.10.10.10', 'login'));
+	}
+
+	public function testResetDelayMatchesUniqueAttempt(): void {
+		$this->getAutoMock(IConfig::class)->method('getSystemValueBool')
+			->with('auth.bruteforce.protection.enabled', true)
+			->willReturn(true);
+		$this->getAutoMock(ICrypto::class)->method('calculateHMAC')
+			->with('token')
+			->willReturn('hmac');
+
+		$metadata = ['token' => 'token', IThrottler::UNIQUE_ATTEMPT_IDENTIFIER => 'token'];
+		$stored = ['token' => 'token', 'unique_hash' => bin2hex('hmac')];
+
+		$this->getAutoMock(IBackend::class)->method('getAttempts')->willReturn(0);
+		$this->getAutoMock(IBackend::class)->expects($this->once())
+			->method('registerAttempt')
+			->with('10.10.10.10', '10.10.10.10/32', $this->anything(), 'talk', $stored);
+		$this->getAutoMock(IBackend::class)->expects($this->once())
+			->method('resetAttempts')
+			->with('10.10.10.10/32', 'talk', $stored);
+
+		$this->throttler->registerUniqueAttempt('talk', '10.10.10.10', 'token', $metadata);
+		$this->throttler->resetDelay('10.10.10.10', 'talk', $metadata);
 	}
 }

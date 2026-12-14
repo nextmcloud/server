@@ -3,38 +3,23 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2019, Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2019 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\Core\Db;
 
 use OCP\AppFramework\Db\DoesNotExistException;
 use OCP\AppFramework\Db\QBMapper;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
 
 /**
  * @template-extends QBMapper<LoginFlowV2>
  */
 class LoginFlowV2Mapper extends QBMapper {
-	private const lifetime = 1200;
+	private const int lifetime = 1200;
 
 	public function __construct(
 		IDBConnection $db,
@@ -88,7 +73,30 @@ class LoginFlowV2Mapper extends QBMapper {
 				$qb->expr()->lt('timestamp', $qb->createNamedParameter($this->timeFactory->getTime() - self::lifetime))
 			);
 
-		$qb->execute();
+		$qb->executeStatement();
+	}
+
+	public function deletePending(string $loginToken): bool {
+		$qb = $this->db->getQueryBuilder();
+		$qb->delete($this->getTableName())
+			->where($qb->expr()->eq('login_token', $qb->createNamedParameter($loginToken)))
+			->andWhere($qb->expr()->isNull('app_password'));
+
+		return $qb->executeStatement() === 1;
+	}
+
+	/** Only a pending, unexpired request can receive credentials. */
+	public function complete(LoginFlowV2 $flow): bool {
+		$qb = $this->db->getQueryBuilder();
+		$qb->update($this->getTableName())
+			->set('login_name', $qb->createNamedParameter($flow->getLoginName()))
+			->set('server', $qb->createNamedParameter($flow->getServer()))
+			->set('app_password', $qb->createNamedParameter($flow->getAppPassword()))
+			->where($qb->expr()->eq('id', $qb->createNamedParameter($flow->getId(), IQueryBuilder::PARAM_INT)))
+			->andWhere($qb->expr()->isNull('app_password'))
+			->andWhere($qb->expr()->gte('timestamp', $qb->createNamedParameter($this->timeFactory->getTime() - self::lifetime, IQueryBuilder::PARAM_INT)));
+
+		return $qb->executeStatement() === 1;
 	}
 
 	/**

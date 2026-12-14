@@ -1,21 +1,32 @@
 <?php
+
 /**
- * Copyright (c) 2013 Robin Appelman <icewind@owncloud.com>
- * This file is licensed under the Affero General Public License version 3 or
- * later.
- * See the COPYING-README file.
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace Test\Files\Node;
 
 use OC\Files\FileInfo;
 use OC\Files\Mount\Manager;
-use OC\Files\Node\Folder;
+use OC\Files\Node\Root;
+use OC\Files\Storage\Storage;
 use OC\Files\View;
+use OC\Memcache\ArrayCache;
 use OCP\Cache\CappedMemoryCache;
 use OCP\EventDispatcher\IEventDispatcher;
+use OCP\Files\Config\IUserMountCache;
+use OCP\Files\File;
+use OCP\Files\IUserFolder;
+use OCP\Files\NotFoundException;
+use OCP\Files\NotPermittedException;
+use OCP\IAppConfig;
+use OCP\ICacheFactory;
 use OCP\IUser;
 use OCP\IUserManager;
+use OCP\User\Exceptions\UserNotFoundException;
+use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -24,19 +35,16 @@ use Psr\Log\LoggerInterface;
  * @package Test\Files\Node
  */
 class RootTest extends \Test\TestCase {
-	/** @var \OC\User\User */
-	private $user;
-	/** @var \OC\Files\Mount\Manager */
-	private $manager;
-	/** @var \OCP\Files\Config\IUserMountCache|\PHPUnit\Framework\MockObject\MockObject */
-	private $userMountCache;
-	/** @var LoggerInterface|\PHPUnit\Framework\MockObject\MockObject */
-	private $logger;
-	/** @var IUserManager|\PHPUnit\Framework\MockObject\MockObject */
-	private $userManager;
-	/** @var IEventDispatcher|\PHPUnit\Framework\MockObject\MockObject */
-	private $eventDispatcher;
+	private IUser&MockObject $user;
+	private Manager&MockObject $manager;
+	private IUserMountCache&MockObject $userMountCache;
+	private LoggerInterface&MockObject $logger;
+	private IUserManager&MockObject $userManager;
+	private IEventDispatcher&MockObject $eventDispatcher;
+	protected ICacheFactory&MockObject $cacheFactory;
+	protected IAppConfig&MockObject $appConfig;
 
+	#[\Override]
 	protected function setUp(): void {
 		parent::setUp();
 
@@ -50,10 +58,16 @@ class RootTest extends \Test\TestCase {
 		$this->logger = $this->createMock(LoggerInterface::class);
 		$this->userManager = $this->createMock(IUserManager::class);
 		$this->eventDispatcher = $this->createMock(IEventDispatcher::class);
+		$this->cacheFactory = $this->createMock(ICacheFactory::class);
+		$this->cacheFactory->method('createLocal')
+			->willReturnCallback(function () {
+				return new ArrayCache();
+			});
+		$this->appConfig = $this->createMock(IAppConfig::class);
 	}
 
 	/**
-	 * @return \OC\Files\View | \PHPUnit\Framework\MockObject\MockObject $view
+	 * @return View&MockObject $view
 	 */
 	protected function getRootViewMock() {
 		$view = $this->createMock(View::class);
@@ -67,22 +81,24 @@ class RootTest extends \Test\TestCase {
 		return new FileInfo('', null, '', $data, null);
 	}
 
-	public function testGet() {
+	public function testGet(): void {
 		/**
-		 * @var \OC\Files\Storage\Storage $storage
+		 * @var Storage $storage
 		 */
 		$storage = $this->getMockBuilder('\OC\Files\Storage\Storage')
 			->disableOriginalConstructor()
 			->getMock();
 		$view = $this->getRootViewMock();
-		$root = new \OC\Files\Node\Root(
+		$root = new Root(
 			$this->manager,
 			$view,
 			$this->user,
 			$this->userMountCache,
 			$this->logger,
 			$this->userManager,
-			$this->eventDispatcher
+			$this->eventDispatcher,
+			$this->cacheFactory,
+			$this->appConfig,
 		);
 
 		$view->expects($this->once())
@@ -96,25 +112,26 @@ class RootTest extends \Test\TestCase {
 		$this->assertInstanceOf('\OC\Files\Node\File', $node);
 	}
 
-
-	public function testGetNotFound() {
-		$this->expectException(\OCP\Files\NotFoundException::class);
+	public function testGetNotFound(): void {
+		$this->expectException(NotFoundException::class);
 
 		/**
-		 * @var \OC\Files\Storage\Storage $storage
+		 * @var Storage $storage
 		 */
 		$storage = $this->getMockBuilder('\OC\Files\Storage\Storage')
 			->disableOriginalConstructor()
 			->getMock();
 		$view = $this->getRootViewMock();
-		$root = new \OC\Files\Node\Root(
+		$root = new Root(
 			$this->manager,
 			$view,
 			$this->user,
 			$this->userMountCache,
 			$this->logger,
 			$this->userManager,
-			$this->eventDispatcher
+			$this->eventDispatcher,
+			$this->cacheFactory,
+			$this->appConfig,
 		);
 
 		$view->expects($this->once())
@@ -126,51 +143,55 @@ class RootTest extends \Test\TestCase {
 		$root->get('/bar/foo');
 	}
 
-
-	public function testGetInvalidPath() {
-		$this->expectException(\OCP\Files\NotPermittedException::class);
+	public function testGetInvalidPath(): void {
+		$this->expectException(NotPermittedException::class);
 
 		$view = $this->getRootViewMock();
-		$root = new \OC\Files\Node\Root(
+		$root = new Root(
 			$this->manager,
 			$view,
 			$this->user,
 			$this->userMountCache,
 			$this->logger,
 			$this->userManager,
-			$this->eventDispatcher
+			$this->eventDispatcher,
+			$this->cacheFactory,
+			$this->appConfig,
 		);
 
 		$root->get('/../foo');
 	}
 
-
-	public function testGetNoStorages() {
-		$this->expectException(\OCP\Files\NotFoundException::class);
+	public function testGetNoStorages(): void {
+		$this->expectException(NotFoundException::class);
 
 		$view = $this->getRootViewMock();
-		$root = new \OC\Files\Node\Root(
+		$root = new Root(
 			$this->manager,
 			$view,
 			$this->user,
 			$this->userMountCache,
 			$this->logger,
 			$this->userManager,
-			$this->eventDispatcher
+			$this->eventDispatcher,
+			$this->cacheFactory,
+			$this->appConfig,
 		);
 
 		$root->get('/bar/foo');
 	}
 
-	public function testGetUserFolder() {
-		$root = new \OC\Files\Node\Root(
+	public function testGetUserFolder(): void {
+		$root = new Root(
 			$this->manager,
 			$this->getRootViewMock(),
 			$this->user,
 			$this->userMountCache,
 			$this->logger,
 			$this->userManager,
-			$this->eventDispatcher
+			$this->eventDispatcher,
+			$this->cacheFactory,
+			$this->appConfig,
 		);
 		$user = $this->createMock(IUser::class);
 		$user
@@ -182,13 +203,13 @@ class RootTest extends \Test\TestCase {
 			->method('get')
 			->with('MyUserId')
 			->willReturn($user);
-		/** @var CappedMemoryCache|\PHPUnit\Framework\MockObject\MockObject $cappedMemoryCache */
+		/** @var CappedMemoryCache&MockObject $cappedMemoryCache */
 		$cappedMemoryCache = $this->createMock(CappedMemoryCache::class);
 		$cappedMemoryCache
 			->expects($this->once())
 			->method('hasKey')
 			->willReturn(true);
-		$folder = $this->createMock(Folder::class);
+		$folder = $this->createMock(IUserFolder::class);
 		$cappedMemoryCache
 			->expects($this->once())
 			->method('get')
@@ -199,19 +220,20 @@ class RootTest extends \Test\TestCase {
 		$this->assertEquals($folder, $root->getUserFolder('MyUserId'));
 	}
 
-
-	public function testGetUserFolderWithNoUserObj() {
-		$this->expectException(\OC\User\NoUserException::class);
+	public function testGetUserFolderWithNoUserObj(): void {
+		$this->expectException(UserNotFoundException::class);
 		$this->expectExceptionMessage('Backends provided no user object');
 
-		$root = new \OC\Files\Node\Root(
+		$root = new Root(
 			$this->createMock(Manager::class),
 			$this->getRootViewMock(),
 			null,
 			$this->userMountCache,
 			$this->logger,
 			$this->userManager,
-			$this->eventDispatcher
+			$this->eventDispatcher,
+			$this->cacheFactory,
+			$this->appConfig,
 		);
 		$this->userManager
 			->expects($this->once())
@@ -227,5 +249,57 @@ class RootTest extends \Test\TestCase {
 			);
 
 		$root->getUserFolder('NotExistingUser');
+	}
+
+	private function getRootWithCachedPath(string $cachedPath): Root&MockObject {
+		$cache = new ArrayCache();
+		$cache->set('user::42', $cachedPath);
+		$cacheFactory = $this->createMock(ICacheFactory::class);
+		$cacheFactory->method('createLocal')
+			->willReturn($cache);
+		$this->user->method('getUID')
+			->willReturn('user');
+
+		return $this->getMockBuilder(Root::class)
+			->setConstructorArgs([
+				$this->manager,
+				$this->getRootViewMock(),
+				$this->user,
+				$this->userMountCache,
+				$this->logger,
+				$this->userManager,
+				$this->eventDispatcher,
+				$cacheFactory,
+				$this->appConfig,
+			])
+			->onlyMethods(['get', 'getByIdInPath'])
+			->getMock();
+	}
+
+	public function testGetFirstNodeByIdInPathIgnoresCachedPathOutsidePath(): void {
+		$root = $this->getRootWithCachedPath('/user/files_trashbin/files/a.txt.d123');
+		$root->expects($this->never())
+			->method('get');
+		$root->expects($this->once())
+			->method('getByIdInPath')
+			->with(42, '/user/files')
+			->willReturn([]);
+
+		$this->assertNull($root->getFirstNodeByIdInPath(42, '/user/files'));
+	}
+
+	public function testGetFirstNodeByIdInPathUsesCachedPathInsidePath(): void {
+		$node = $this->createMock(File::class);
+		$node->method('getId')
+			->willReturn(42);
+		$root = $this->getRootWithCachedPath('/user/files/a.txt');
+		$root->expects($this->once())
+			->method('get')
+			->with('/user/files/a.txt')
+			->willReturn($node);
+		$root->expects($this->never())
+			->method('getByIdInPath');
+
+		$this->assertSame($node, $root->getFirstNodeByIdInPath(42, '/user/files'));
 	}
 }

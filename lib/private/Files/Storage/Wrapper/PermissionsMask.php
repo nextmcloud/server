@@ -1,34 +1,19 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Joas Schilling <coding@schilljs.com>
- * @author Jörn Friedrich Dreyer <jfd@butonic.de>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Robin Appelman <robin@icewind.nl>
- * @author Robin McCorkell <robin@mccorkell.me.uk>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Stefan Weil <sw@weilnetz.de>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC\Files\Storage\Wrapper;
 
 use OC\Files\Cache\Wrapper\CachePermissionsMask;
 use OCP\Constants;
+use OCP\Files\Cache\ICache;
+use OCP\Files\Cache\IScanner;
+use OCP\Files\GenericFileException;
+use OCP\Files\Storage\IStorage;
 
 /**
  * Mask the permissions of a storage
@@ -39,81 +24,100 @@ use OCP\Constants;
  */
 class PermissionsMask extends Wrapper {
 	/**
-	 * @var int the permissions bits we want to keep
+	 * @var int-mask-of<Constants::PERMISSION_*> the permissions bits we want to keep
 	 */
-	private $mask;
+	protected readonly int $mask;
 
 	/**
-	 * @param array $arguments ['storage' => $storage, 'mask' => $mask]
+	 * @param array{storage: IStorage, mask: int-mask-of<Constants::PERMISSION_*>, ...} $parameters
 	 *
 	 * $storage: The storage the permissions mask should be applied on
 	 * $mask: The permission bits that should be kept, a combination of the \OCP\Constant::PERMISSION_ constants
 	 */
-	public function __construct($arguments) {
-		parent::__construct($arguments);
-		$this->mask = $arguments['mask'];
+	public function __construct(array $parameters) {
+		parent::__construct($parameters);
+		$this->mask = $parameters['mask'];
 	}
 
-	private function checkMask($permissions) {
+	private function checkMask(int $permissions): bool {
 		return ($this->mask & $permissions) === $permissions;
 	}
 
-	public function isUpdatable($path) {
-		return $this->checkMask(Constants::PERMISSION_UPDATE) and parent::isUpdatable($path);
+	protected function canWrite(string $path): bool {
+		return $this->checkMask($this->file_exists($path) ? Constants::PERMISSION_UPDATE : Constants::PERMISSION_CREATE);
 	}
 
-	public function isCreatable($path) {
-		return $this->checkMask(Constants::PERMISSION_CREATE) and parent::isCreatable($path);
+	#[\Override]
+	public function isUpdatable(string $path): bool {
+		return $this->checkMask(Constants::PERMISSION_UPDATE) && parent::isUpdatable($path);
 	}
 
-	public function isDeletable($path) {
-		return $this->checkMask(Constants::PERMISSION_DELETE) and parent::isDeletable($path);
+	#[\Override]
+	public function isCreatable(string $path): bool {
+		return $this->checkMask(Constants::PERMISSION_CREATE) && parent::isCreatable($path);
 	}
 
-	public function isSharable($path) {
-		return $this->checkMask(Constants::PERMISSION_SHARE) and parent::isSharable($path);
+	#[\Override]
+	public function isDeletable(string $path): bool {
+		return $this->checkMask(Constants::PERMISSION_DELETE) && parent::isDeletable($path);
 	}
 
-	public function getPermissions($path) {
-		return $this->storage->getPermissions($path) & $this->mask;
+	#[\Override]
+	public function isSharable(string $path): bool {
+		return $this->checkMask(Constants::PERMISSION_SHARE) && parent::isSharable($path);
 	}
 
-	public function rename($source, $target) {
-		//This is a rename of the transfer file to the original file
-		if (dirname($source) === dirname($target) && strpos($source, '.ocTransferId') > 0) {
-			return $this->checkMask(Constants::PERMISSION_CREATE) and parent::rename($source, $target);
+	#[\Override]
+	public function getPermissions(string $path): int {
+		return $this->getWrapperStorage()->getPermissions($path) & $this->mask;
+	}
+
+	#[\Override]
+	public function rename(string $source, string $target): bool {
+		$required = Constants::PERMISSION_UPDATE;
+		if ($this->isPartialFileMove($source, $target) && !$this->file_exists($target)) {
+			// This is a move/rename of a partial file to the final file
+			$required = Constants::PERMISSION_CREATE;
 		}
-		return $this->checkMask(Constants::PERMISSION_UPDATE) and parent::rename($source, $target);
+
+		return $this->checkMask($required) && parent::rename($source, $target);
 	}
 
-	public function copy($source, $target) {
-		return $this->checkMask(Constants::PERMISSION_CREATE) and parent::copy($source, $target);
+	#[\Override]
+	public function copy(string $source, string $target): bool {
+		return $this->checkMask(Constants::PERMISSION_CREATE) && parent::copy($source, $target);
 	}
 
-	public function touch($path, $mtime = null) {
+	#[\Override]
+	public function touch(string $path, ?int $mtime = null): bool {
 		$permissions = $this->file_exists($path) ? Constants::PERMISSION_UPDATE : Constants::PERMISSION_CREATE;
-		return $this->checkMask($permissions) and parent::touch($path, $mtime);
+		return $this->checkMask($permissions) && parent::touch($path, $mtime);
 	}
 
-	public function mkdir($path) {
-		return $this->checkMask(Constants::PERMISSION_CREATE) and parent::mkdir($path);
+	#[\Override]
+	public function mkdir(string $path): bool {
+		return $this->checkMask(Constants::PERMISSION_CREATE) && parent::mkdir($path);
 	}
 
-	public function rmdir($path) {
-		return $this->checkMask(Constants::PERMISSION_DELETE) and parent::rmdir($path);
+	#[\Override]
+	public function rmdir(string $path): bool {
+		return $this->checkMask(Constants::PERMISSION_DELETE) && parent::rmdir($path);
 	}
 
-	public function unlink($path) {
-		return $this->checkMask(Constants::PERMISSION_DELETE) and parent::unlink($path);
+	#[\Override]
+	public function unlink(string $path): bool {
+		return $this->checkMask(Constants::PERMISSION_DELETE) && parent::unlink($path);
 	}
 
-	public function file_put_contents($path, $data) {
+	#[\Override]
+	public function file_put_contents(string $path, mixed $data): int|float|false {
 		$permissions = $this->file_exists($path) ? Constants::PERMISSION_UPDATE : Constants::PERMISSION_CREATE;
 		return $this->checkMask($permissions) ? parent::file_put_contents($path, $data) : false;
 	}
 
-	public function fopen($path, $mode) {
-		if ($mode === 'r' or $mode === 'rb') {
+	#[\Override]
+	public function fopen(string $path, string $mode) {
+		if ($mode === 'r' || $mode === 'rb') {
 			return parent::fopen($path, $mode);
 		} else {
 			$permissions = $this->file_exists($path) ? Constants::PERMISSION_UPDATE : Constants::PERMISSION_CREATE;
@@ -121,14 +125,33 @@ class PermissionsMask extends Wrapper {
 		}
 	}
 
-	/**
-	 * get a cache instance for the storage
-	 *
-	 * @param string $path
-	 * @param \OC\Files\Storage\Storage (optional) the storage to pass to the cache
-	 * @return \OC\Files\Cache\Cache
-	 */
-	public function getCache($path = '', $storage = null) {
+	#[\Override]
+	public function copyFromStorage(IStorage $sourceStorage, string $sourceInternalPath, string $targetInternalPath): bool {
+		if ($sourceStorage !== $this && !$this->canWrite($targetInternalPath)) {
+			return false;
+		}
+		return parent::copyFromStorage($sourceStorage, $sourceInternalPath, $targetInternalPath);
+	}
+
+	#[\Override]
+	public function moveFromStorage(IStorage $sourceStorage, string $sourceInternalPath, string $targetInternalPath): bool {
+		if ($sourceStorage !== $this && !$this->canWrite($targetInternalPath)) {
+			return false;
+		}
+		return parent::moveFromStorage($sourceStorage, $sourceInternalPath, $targetInternalPath);
+	}
+
+	#[\Override]
+	public function writeStream(string $path, $stream, ?int $size = null): int {
+		if (!$this->canWrite($path)) {
+			fclose($stream);
+			throw new GenericFileException('Failed to open ' . $path);
+		}
+		return parent::writeStream($path, $stream, $size);
+	}
+
+	#[\Override]
+	public function getCache(string $path = '', ?IStorage $storage = null): ICache {
 		if (!$storage) {
 			$storage = $this;
 		}
@@ -136,29 +159,39 @@ class PermissionsMask extends Wrapper {
 		return new CachePermissionsMask($sourceCache, $this->mask);
 	}
 
-	public function getMetaData($path) {
+	#[\Override]
+	public function getMetaData(string $path): ?array {
 		$data = parent::getMetaData($path);
 
 		if ($data && isset($data['permissions'])) {
-			$data['scan_permissions'] = $data['scan_permissions'] ?? $data['permissions'];
+			$data['scan_permissions'] ??= $data['permissions'];
 			$data['permissions'] &= $this->mask;
 		}
 		return $data;
 	}
 
-	public function getScanner($path = '', $storage = null) {
+	#[\Override]
+	public function getScanner(string $path = '', ?IStorage $storage = null): IScanner {
 		if (!$storage) {
-			$storage = $this->storage;
+			$storage = $this->getWrapperStorage();
 		}
 		return parent::getScanner($path, $storage);
 	}
 
-	public function getDirectoryContent($directory): \Traversable {
+	#[\Override]
+	public function getDirectoryContent(string $directory): \Traversable {
 		foreach ($this->getWrapperStorage()->getDirectoryContent($directory) as $data) {
-			$data['scan_permissions'] = $data['scan_permissions'] ?? $data['permissions'];
+			$data['scan_permissions'] ??= $data['permissions'];
 			$data['permissions'] &= $this->mask;
 
 			yield $data;
 		}
+	}
+
+	/**
+	 * If source and target are compatible with a rename/move operation of a partial file into its final location
+	 */
+	protected function isPartialFileMove(string $source, string $target): bool {
+		return str_starts_with(dirname($target), dirname($source)) && preg_match('/\.ocTransferId\d+\.part$/i', $source) === 1;
 	}
 }

@@ -1,53 +1,47 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Arthur Schiwon <blizzz@arthur-schiwon.de>
- * @author Bjoern Schiessle <bjoern@schiessle.org>
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\DAV\CardDAV;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Exception;
 use OCP\Accounts\IAccountManager;
+use OCP\Config\IUserConfig;
 use OCP\IImage;
 use OCP\IURLGenerator;
 use OCP\IUser;
 use OCP\IUserManager;
+use Psr\Log\LoggerInterface;
 use Sabre\VObject\Component\VCard;
 use Sabre\VObject\Property\Text;
+use Sabre\VObject\Property\VCard\Date;
 
 class Converter {
-	/** @var IURLGenerator */
-	private $urlGenerator;
-	/** @var IAccountManager */
-	private $accountManager;
-	private IUserManager $userManager;
+	private const array NAME_SUFFIXES = [
+		'i', 'ii', 'iii', 'iv', 'v',
+		'senior', 'junior', 'jr', 'sr',
+		'phd', 'apr', 'rph', 'pe', 'md', 'ma', 'msc', 'bsc', 'ba', 'bs',
+		'dmd', 'cme', 'bsn', 'mba',
+		'ceo', 'cto', 'cfo', 'coo',
+	];
+	private const array NAME_SALUTATIONS = [
+		'mr', 'mrs', 'ms', 'miss', 'master', 'mister', 'dr', 'rev', 'fr', 'prof',
+		'herr', 'frau', 'mme', 'mlle', 'me', 'pr',
+	];
 
-	public function __construct(IAccountManager $accountManager,
-		IUserManager $userManager, IURLGenerator $urlGenerator) {
-		$this->accountManager = $accountManager;
-		$this->userManager = $userManager;
-		$this->urlGenerator = $urlGenerator;
+	public function __construct(
+		private IAccountManager $accountManager,
+		private IUserManager $userManager,
+		private IURLGenerator $urlGenerator,
+		private LoggerInterface $logger,
+		private IUserConfig $userConfig,
+	) {
 	}
 
 	public function createCardFromUser(IUser $user): ?VCard {
@@ -58,7 +52,7 @@ class Converter {
 		$image = $this->getAvatarImage($user);
 
 		$vCard = new VCard();
-		$vCard->VERSION = '3.0';
+		$vCard->VERSION = '4.0';
 		$vCard->UID = $uid;
 
 		$publish = false;
@@ -81,8 +75,12 @@ class Converter {
 					$vCard->add(new Text($vCard, 'N', $this->splitFullName($property->getValue()), ['X-NC-SCOPE' => $scope]));
 					break;
 				case IAccountManager::PROPERTY_AVATAR:
-					if ($image !== null) {
-						$vCard->add('PHOTO', $image->data(), ['ENCODING' => 'b', 'TYPE' => $image->mimeType(), ['X-NC-SCOPE' => $scope]]);
+					$imageData = $image?->data();
+					if ($image !== null && $imageData !== null) {
+						$vCard->add('PHOTO', 'data:' . $image->mimeType() . ';base64,' . base64_encode($imageData), [
+							'VALUE' => 'URI',
+							'X-NC-SCOPE' => $scope,
+						]);
 					}
 					break;
 				case IAccountManager::COLLECTION_EMAIL:
@@ -98,7 +96,7 @@ class Converter {
 							new Text(
 								$vCard,
 								'X-SOCIALPROFILE',
-								$this->urlGenerator->linkToRouteAbsolute('core.ProfilePage.index', ['targetUserId' => $user->getUID()]),
+								$this->urlGenerator->linkToRouteAbsolute('profile.ProfilePage.index', ['targetUserId' => $user->getUID()]),
 								[
 									'TYPE' => 'NEXTCLOUD',
 									'X-NC-SCOPE' => IAccountManager::SCOPE_PUBLISHED
@@ -134,6 +132,24 @@ class Converter {
 				case IAccountManager::PROPERTY_ROLE:
 					$vCard->add(new Text($vCard, 'TITLE', $property->getValue(), ['X-NC-SCOPE' => $scope]));
 					break;
+				case IAccountManager::PROPERTY_BIOGRAPHY:
+					$vCard->add(new Text($vCard, 'NOTE', $property->getValue(), ['X-NC-SCOPE' => $scope]));
+					break;
+				case IAccountManager::PROPERTY_BIRTHDATE:
+					try {
+						$birthdate = new DateTimeImmutable($property->getValue());
+					} catch (Exception $e) {
+						// Invalid date -> just skip the property
+						$this->logger->info("Failed to parse user's birthdate for the SAB: " . $property->getValue(), [
+							'exception' => $e,
+							'userId' => $user->getUID(),
+						]);
+						break;
+					}
+					$dateProperty = new Date($vCard, 'BDAY', null, ['X-NC-SCOPE' => $scope]);
+					$dateProperty->setDateTime($birthdate);
+					$vCard->add($dateProperty);
+					break;
 			}
 		}
 
@@ -151,6 +167,21 @@ class Converter {
 			}
 		}
 
+		$language = $this->userConfig->getValueString($uid, 'core', 'lang');
+		if ($language !== '') {
+			// LANG takes a BCP 47 tag, Nextcloud uses underscores (e.g. de_DE)
+			$vCard->add(new Text($vCard, 'LANG', str_replace('_', '-', $language), [
+				'X-NC-SCOPE' => IAccountManager::SCOPE_LOCAL,
+			]));
+		}
+
+		$timezone = $this->userConfig->getValueString($uid, 'core', 'timezone');
+		if ($timezone !== '' && in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
+			$vCard->add(new Text($vCard, 'TZ', $timezone, [
+				'X-NC-SCOPE' => IAccountManager::SCOPE_LOCAL,
+			]));
+		}
+
 		if ($publish && !empty($cloudId)) {
 			$vCard->add(new Text($vCard, 'CLOUD', $cloudId));
 			$vCard->validate();
@@ -161,23 +192,85 @@ class Converter {
 	}
 
 	public function splitFullName(string $fullName): array {
-		// Very basic western style parsing. I'm not gonna implement
-		// https://github.com/android/platform_packages_providers_contactsprovider/blob/master/src/com/android/providers/contacts/NameSplitter.java ;)
+		// Based on https://github.com/joshfraser/PHP-Name-Parser
 
-		$elements = explode(' ', $fullName);
-		$result = ['', '', '', '', ''];
-		if (count($elements) > 2) {
-			$result[0] = implode(' ', array_slice($elements, count($elements) - 1));
-			$result[1] = $elements[0];
-			$result[2] = implode(' ', array_slice($elements, 1, count($elements) - 2));
-		} elseif (count($elements) === 2) {
-			$result[0] = $elements[1];
-			$result[1] = $elements[0];
-		} else {
-			$result[0] = $elements[0];
+		$prefix = [];
+		$suffix = [];
+		$cleanedName = preg_replace('/\([^()]*\)|\[[^[\]]*\]|\{[^{}]*\}/', ' ', $fullName) ?? $fullName;
+		$cleanedName = trim(preg_replace('/\s+/', ' ', $cleanedName) ?? $cleanedName);
+		if ($cleanedName === '') {
+			$cleanedName = trim($fullName);
 		}
 
+		$segments = array_values(array_filter(
+			array_map($this->splitNameWords(...), explode(',', $cleanedName)),
+			static fn (array $segment): bool => $segment !== [],
+		));
+
+		while (count($segments) > 1) {
+			$lastSegment = $segments[count($segments) - 1];
+			$knownSuffix = array_filter(
+				$lastSegment,
+				fn (string $word): bool => !$this->isNameSuffix($word),
+			) === [];
+			if (!$knownSuffix) {
+				break;
+			}
+			array_unshift($suffix, implode(' ', array_pop($segments)));
+		}
+
+		if (count($segments) > 1 && count($segments[0]) === 1) {
+			$result = [$segments[0][0], '', '', '', ''];
+			$nameWords = array_merge(...array_slice($segments, 1));
+		} else {
+			$result = ['', '', '', '', ''];
+			$nameWords = $segments[0] ?? $this->splitNameWords($cleanedName);
+			if (count($segments) > 1) {
+				$suffix[] = implode(', ', array_map(static fn (array $segment): string => implode(' ', $segment), array_slice($segments, 1)));
+			}
+		}
+
+		while (count($nameWords) > 1 && $this->isNameSalutation($nameWords[0])) {
+			$prefix[] = array_shift($nameWords);
+		}
+		while (count($nameWords) > 1 && $this->isNameSuffix($nameWords[count($nameWords) - 1])) {
+			array_unshift($suffix, array_pop($nameWords));
+		}
+
+		if ($result[0] !== '') {
+			$result[1] = $nameWords[0] ?? '';
+			$result[2] = implode(' ', array_slice($nameWords, 1));
+		} elseif (count($nameWords) > 2) {
+			$result[0] = implode(' ', array_slice($nameWords, count($nameWords) - 1));
+			$result[1] = $nameWords[0];
+			$result[2] = implode(' ', array_slice($nameWords, 1, count($nameWords) - 2));
+		} elseif (count($nameWords) === 2) {
+			$result[0] = $nameWords[1];
+			$result[1] = $nameWords[0];
+		} elseif (count($nameWords) === 1) {
+			$result[0] = $nameWords[0];
+		}
+
+		$result[3] = implode(' ', $prefix);
+		$result[4] = implode(', ', array_filter($suffix));
+
 		return $result;
+	}
+
+	private function splitNameWords(string $name): array {
+		return preg_split('/\s+/', trim($name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+	}
+
+	private function isNameSuffix(string $word): bool {
+		return in_array($this->normalizeNameWord($word), self::NAME_SUFFIXES, true);
+	}
+
+	private function isNameSalutation(string $word): bool {
+		return in_array($this->normalizeNameWord($word), self::NAME_SALUTATIONS, true);
+	}
+
+	private function normalizeNameWord(string $word): string {
+		return strtolower(preg_replace('/[.,]/', '', trim($word)) ?? $word);
 	}
 
 	private function getAvatarImage(IUser $user): ?IImage {

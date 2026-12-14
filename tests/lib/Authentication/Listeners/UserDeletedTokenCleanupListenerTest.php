@@ -3,65 +3,39 @@
 declare(strict_types=1);
 
 /**
- * @copyright 2020 Christoph Wurst <christoph@winzerhof-wurst.at>
- *
- * @author 2020 Christoph Wurst <christoph@winzerhof-wurst.at>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ * SPDX-FileCopyrightText: 2020 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace Test\Authentication\Listeners;
 
 use Exception;
 use OC\Authentication\Listeners\UserDeletedTokenCleanupListener;
+use OC\Authentication\RememberLogin\RememberLoginTokenMapper;
 use OC\Authentication\Token\IToken;
 use OC\Authentication\Token\Manager;
 use OCP\EventDispatcher\Event;
 use OCP\IUser;
 use OCP\User\Events\UserDeletedEvent;
-use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 use Test\TestCase;
 
 class UserDeletedTokenCleanupListenerTest extends TestCase {
-	/** @var Manager|MockObject */
-	private $manager;
-
-	/** @var LoggerInterface|MockObject */
-	private $logger;
-
 	/** @var UserDeletedTokenCleanupListener */
 	private $listener;
 
+	#[\Override]
 	protected function setUp(): void {
 		parent::setUp();
 
-		$this->manager = $this->createMock(Manager::class);
-		$this->logger = $this->createMock(LoggerInterface::class);
-
-		$this->listener = new UserDeletedTokenCleanupListener(
-			$this->manager,
-			$this->logger
-		);
+		$this->listener = $this->createInstanceWithMocks(UserDeletedTokenCleanupListener::class);
 	}
 
 	public function testHandleUnrelated(): void {
 		$event = new Event();
-		$this->manager->expects($this->never())->method('getTokenByUser');
-		$this->logger->expects($this->never())->method('error');
+		$this->getAutoMock(Manager::class)->expects($this->never())->method('getAllTokensByUser');
+		$this->getAutoMock(RememberLoginTokenMapper::class)->expects($this->never())->method('deleteByUid');
+		$this->getAutoMock(LoggerInterface::class)->expects($this->never())->method('error');
 
 		$this->listener->handle($event);
 	}
@@ -71,11 +45,33 @@ class UserDeletedTokenCleanupListenerTest extends TestCase {
 		$user->method('getUID')->willReturn('user123');
 		$event = new UserDeletedEvent($user);
 		$exception = new Exception('nope');
-		$this->manager->expects($this->once())
-			->method('getTokenByUser')
+		$this->getAutoMock(Manager::class)->expects($this->once())
+			->method('getAllTokensByUser')
 			->with('user123')
 			->willThrowException($exception);
-		$this->logger->expects($this->once())
+		$this->getAutoMock(RememberLoginTokenMapper::class)->expects($this->once())
+			->method('deleteByUid')
+			->with('user123');
+		$this->getAutoMock(LoggerInterface::class)->expects($this->once())
+			->method('error');
+
+		$this->listener->handle($event);
+	}
+
+	public function testHandleWithRememberLoginTokenErrors(): void {
+		$user = $this->createMock(IUser::class);
+		$user->method('getUID')->willReturn('user123');
+		$event = new UserDeletedEvent($user);
+		$exception = new Exception('nope');
+		$this->getAutoMock(Manager::class)->expects($this->once())
+			->method('getAllTokensByUser')
+			->with('user123')
+			->willReturn([]);
+		$this->getAutoMock(RememberLoginTokenMapper::class)->expects($this->once())
+			->method('deleteByUid')
+			->with('user123')
+			->willThrowException($exception);
+		$this->getAutoMock(LoggerInterface::class)->expects($this->once())
 			->method('error');
 
 		$this->listener->handle($event);
@@ -91,22 +87,30 @@ class UserDeletedTokenCleanupListenerTest extends TestCase {
 		$token2->method('getId')->willReturn(2);
 		$token3 = $this->createMock(IToken::class);
 		$token3->method('getId')->willReturn(3);
-		$this->manager->expects($this->once())
-			->method('getTokenByUser')
+		$this->getAutoMock(Manager::class)->expects($this->once())
+			->method('getAllTokensByUser')
 			->with('user123')
 			->willReturn([
 				$token1,
 				$token2,
 				$token3,
 			]);
-		$this->manager->expects($this->exactly(3))
+
+		$calls = [
+			['user123', 1],
+			['user123', 2],
+			['user123', 3],
+		];
+		$this->getAutoMock(Manager::class)->expects($this->exactly(3))
 			->method('invalidateTokenById')
-			->withConsecutive(
-				['user123', 1],
-				['user123', 2],
-				['user123', 3]
-			);
-		$this->logger->expects($this->never())
+			->willReturnCallback(function () use (&$calls): void {
+				$expected = array_shift($calls);
+				$this->assertEquals($expected, func_get_args());
+			});
+		$this->getAutoMock(RememberLoginTokenMapper::class)->expects($this->once())
+			->method('deleteByUid')
+			->with('user123');
+		$this->getAutoMock(LoggerInterface::class)->expects($this->never())
 			->method('error');
 
 		$this->listener->handle($event);

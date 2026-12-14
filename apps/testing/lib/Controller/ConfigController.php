@@ -1,47 +1,33 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Joas Schilling <coding@schilljs.com>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2017-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\Testing\Controller;
 
 use OCP\AppFramework\Http\DataResponse;
 use OCP\AppFramework\OCSController;
+use OCP\IAppConfig;
 use OCP\IConfig;
 use OCP\IRequest;
 
 class ConfigController extends OCSController {
-
-	/** @var IConfig */
-	private $config;
 
 	/**
 	 * @param string $appName
 	 * @param IRequest $request
 	 * @param IConfig $config
 	 */
-	public function __construct($appName,
+	public function __construct(
+		$appName,
 		IRequest $request,
-		IConfig $config) {
+		private IConfig $config,
+		private IAppConfig $appConfig,
+	) {
 		parent::__construct($appName, $request);
-		$this->config = $config;
 	}
 
 	/**
@@ -62,6 +48,18 @@ class ConfigController extends OCSController {
 	 */
 	public function deleteAppValue($appid, $configkey) {
 		$this->config->deleteAppValue($appid, $configkey);
+		return new DataResponse();
+	}
+
+	/**
+	 * @param array<string, list<string>> $keys config keys by app id
+	 */
+	public function deleteAppValues(array $keys = []): DataResponse {
+		foreach ($keys as $appId => $configKeys) {
+			foreach ($configKeys as $configKey) {
+				$this->appConfig->deleteKey($appId, $configKey);
+			}
+		}
 		return new DataResponse();
 	}
 }

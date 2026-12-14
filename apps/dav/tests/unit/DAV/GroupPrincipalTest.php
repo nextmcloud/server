@@ -1,33 +1,12 @@
 <?php
+
+declare(strict_types=1);
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- * @copyright Copyright (c) 2018, Georg Ehrke
- *
- * @author Arthur Schiwon <blizzz@arthur-schiwon.de>
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Georg Ehrke <oc.list@georgehrke.com>
- * @author Joas Schilling <coding@schilljs.com>
- * @author John Molakvoæ <skjnldsv@protonmail.com>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Thomas Citharel <nextcloud@tcit.fr>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2018 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCA\DAV\Tests\unit\DAV;
 
 use OC\Group\Group;
@@ -42,20 +21,11 @@ use PHPUnit\Framework\MockObject\MockObject;
 use Sabre\DAV\PropPatch;
 
 class GroupPrincipalTest extends \Test\TestCase {
-	/** @var IConfig|MockObject */
-	private $config;
-
-	/** @var IGroupManager | MockObject */
-	private $groupManager;
-
-	/** @var IUserSession | MockObject */
-	private $userSession;
-
-	/** @var IManager | MockObject */
-	private $shareManager;
-
-	/** @var GroupPrincipalBackend */
-	private $connector;
+	private IConfig&MockObject $config;
+	private IGroupManager&MockObject $groupManager;
+	private IUserSession&MockObject $userSession;
+	private IManager&MockObject $shareManager;
+	private GroupPrincipalBackend $connector;
 
 	protected function setUp(): void {
 		$this->groupManager = $this->createMock(IGroupManager::class);
@@ -202,7 +172,6 @@ class GroupPrincipalTest extends \Test\TestCase {
 		$this->assertSame([], $response);
 	}
 
-
 	public function testSetGroupMembership(): void {
 		$this->expectException(\Sabre\DAV\Exception::class);
 		$this->expectExceptionMessage('Setting members of the group is not supported yet');
@@ -223,14 +192,7 @@ class GroupPrincipalTest extends \Test\TestCase {
 			['{DAV:}displayname' => 'Foo']));
 	}
 
-	/**
-	 * @dataProvider searchPrincipalsDataProvider
-	 * @param bool $sharingEnabled
-	 * @param bool $groupSharingEnabled
-	 * @param bool $groupsOnly
-	 * @param string $test
-	 * @param array $result
-	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'searchPrincipalsDataProvider')]
 	public function testSearchPrincipals(bool $sharingEnabled, bool $groupSharingEnabled, bool $groupsOnly, string $test, array $result): void {
 		$this->shareManager->expects($this->once())
 			->method('shareAPIEnabled')
@@ -244,6 +206,8 @@ class GroupPrincipalTest extends \Test\TestCase {
 			$this->shareManager->expects($this->once())
 				->method('shareWithGroupMembersOnly')
 				->willReturn($groupsOnly);
+			$this->shareManager->method('allowEnumeration')
+				->willReturn(true);
 
 			if ($groupsOnly) {
 				$user = $this->createMock(IUser::class);
@@ -288,7 +252,7 @@ class GroupPrincipalTest extends \Test\TestCase {
 			['{DAV:}displayname' => 'Foo'], $test));
 	}
 
-	public function searchPrincipalsDataProvider() {
+	public static function searchPrincipalsDataProvider(): array {
 		return [
 			[true, true, false, 'allof', ['principals/groups/group1', 'principals/groups/group2', 'principals/groups/group3', 'principals/groups/group4', 'principals/groups/group5']],
 			[true, true, false, 'anyof', ['principals/groups/group1', 'principals/groups/group2', 'principals/groups/group3', 'principals/groups/group4', 'principals/groups/group5']],
@@ -301,14 +265,68 @@ class GroupPrincipalTest extends \Test\TestCase {
 		];
 	}
 
-	/**
-	 * @dataProvider findByUriDataProvider
-	 * @param bool $sharingEnabled
-	 * @param bool $groupSharingEnabled
-	 * @param bool $groupsOnly
-	 * @param string $findUri
-	 * @param string|null $result
-	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'searchPrincipalsEnumerationDataProvider')]
+	public function testSearchPrincipalsEnumeration(bool $allowEnumeration, bool $limitToGroups, bool $groupsOnly, array $excludeGroups, array $result): void {
+		$this->shareManager->method('shareAPIEnabled')->willReturn(true);
+		$this->shareManager->method('allowGroupSharing')->willReturn(true);
+		$this->shareManager->method('shareWithGroupMembersOnly')->willReturn($groupsOnly);
+		$this->shareManager->method('shareWithGroupMembersOnlyExcludeGroupsList')->willReturn($excludeGroups);
+		$this->shareManager->method('allowEnumeration')->willReturn($allowEnumeration);
+		$this->shareManager->method('limitEnumerationToGroups')->willReturn($limitToGroups);
+
+		$user = $this->createMock(IUser::class);
+		$this->userSession->method('getUser')->willReturn($user);
+		$this->groupManager->method('getUserGroupIds')
+			->with($user)
+			->willReturn(['member-foo', 'foobar']);
+
+		$groups = [];
+		foreach ([
+			'foo' => 'Some team',
+			'team-a' => 'FOO',
+			'foobar' => 'Foobar team',
+			'member-foo' => 'Member Foo',
+			'other' => 'Other Foo team',
+		] as $gid => $displayName) {
+			$group = $this->createMock(IGroup::class);
+			$group->method('getGID')->willReturn((string)$gid);
+			$group->method('getDisplayName')->willReturn($displayName);
+			$groups[] = $group;
+		}
+		$this->groupManager->expects($this->once())
+			->method('search')
+			->with('Foo')
+			->willReturn($groups);
+
+		$this->assertSame($result, $this->connector->searchPrincipals('principals/groups',
+			['{DAV:}displayname' => 'Foo']));
+	}
+
+	public static function searchPrincipalsEnumerationDataProvider(): array {
+		return [
+			'enumeration allowed' => [true, false, false, [], ['principals/groups/foo', 'principals/groups/team-a', 'principals/groups/foobar', 'principals/groups/member-foo', 'principals/groups/other']],
+			'enumeration disabled: full matches of id or display name only' => [false, false, false, [], ['principals/groups/foo', 'principals/groups/team-a']],
+			'enumeration limited to groups: own groups and full id matches' => [true, true, false, [], ['principals/groups/foo', 'principals/groups/foobar', 'principals/groups/member-foo']],
+			'share with group members only' => [true, false, true, [], ['principals/groups/foobar', 'principals/groups/member-foo']],
+			'share with group members only, with excluded group' => [true, false, true, ['member-foo'], ['principals/groups/foobar']],
+			'share with group members only and enumeration disabled' => [false, false, true, [], []],
+		];
+	}
+
+	public function testSearchPrincipalsLimitEnumerationToGroupsWithoutUser(): void {
+		$this->shareManager->method('shareAPIEnabled')->willReturn(true);
+		$this->shareManager->method('allowGroupSharing')->willReturn(true);
+		$this->shareManager->method('shareWithGroupMembersOnly')->willReturn(false);
+		$this->shareManager->method('allowEnumeration')->willReturn(true);
+		$this->shareManager->method('limitEnumerationToGroups')->willReturn(true);
+		$this->userSession->method('getUser')->willReturn(null);
+		$this->groupManager->expects($this->never())->method('search');
+
+		$this->assertSame([], $this->connector->searchPrincipals('principals/groups',
+			['{DAV:}displayname' => 'Foo']));
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'findByUriDataProvider')]
 	public function testFindByUri(bool $sharingEnabled, bool $groupSharingEnabled, bool $groupsOnly, string $findUri, ?string $result): void {
 		$this->shareManager->expects($this->once())
 			->method('shareAPIEnabled')
@@ -344,7 +362,7 @@ class GroupPrincipalTest extends \Test\TestCase {
 		$this->assertEquals($result, $this->connector->findByUri($findUri, 'principals/groups'));
 	}
 
-	public function findByUriDataProvider() {
+	public static function findByUriDataProvider(): array {
 		return [
 			[false, false, false, 'principal:principals/groups/group1', null],
 			[false, false, false, 'principal:principals/groups/group3', null],
@@ -361,10 +379,7 @@ class GroupPrincipalTest extends \Test\TestCase {
 		];
 	}
 
-	/**
-	 * @return Group|MockObject
-	 */
-	private function mockGroup($gid) {
+	private function mockGroup(string $gid): Group&MockObject {
 		$fooGroup = $this->createMock(Group::class);
 		$fooGroup
 			->expects($this->exactly(1))
@@ -373,7 +388,7 @@ class GroupPrincipalTest extends \Test\TestCase {
 		$fooGroup
 			->expects($this->exactly(1))
 			->method('getDisplayName')
-			->willReturn('Group '.$gid);
+			->willReturn('Group ' . $gid);
 		return $fooGroup;
 	}
 }

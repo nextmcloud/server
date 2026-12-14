@@ -1,29 +1,15 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2023 Lucas Azevedo <lhs_azevedo@hotmail.com>
- *
- * @author Lucas Azevedo <lhs_azevedo@hotmail.com>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OC\Core\Command\User\AuthTokens;
 
 use OC\Authentication\Token\IProvider;
 use OC\Authentication\Token\IToken;
+use OC\Authentication\Token\TokenScopes;
 use OC\Core\Command\Base;
 use OCP\IUserManager;
 use Symfony\Component\Console\Input\InputArgument;
@@ -34,10 +20,12 @@ class ListCommand extends Base {
 	public function __construct(
 		protected IUserManager $userManager,
 		protected IProvider $tokenProvider,
+		private TokenScopes $tokenScopes,
 	) {
 		parent::__construct();
 	}
 
+	#[\Override]
 	protected function configure(): void {
 		parent::configure();
 
@@ -51,6 +39,7 @@ class ListCommand extends Base {
 			);
 	}
 
+	#[\Override]
 	protected function execute(InputInterface $input, OutputInterface $output): int {
 		$user = $this->userManager->get($input->getArgument('user'));
 
@@ -59,7 +48,7 @@ class ListCommand extends Base {
 			return 1;
 		}
 
-		$tokens = $this->tokenProvider->getTokenByUser($user->getUID());
+		$tokens = iterator_to_array($this->tokenProvider->getAllTokensByUser($user->getUID()), false);
 
 		$tokens = array_map(function (IToken $token) use ($input): mixed {
 			$sensitive = [
@@ -84,7 +73,14 @@ class ListCommand extends Base {
 	}
 
 	public function formatTokenForPlainOutput(array $token): array {
-		$token['scope'] = implode(', ', array_keys(array_filter($token['scope'] ?? [])));
+		$scope = $token['scope'] ?? [];
+		$scopes = $this->tokenScopes->fromBlob($scope);
+		unset($scope[TokenScopes::KEY]);
+		$parts = array_keys(array_filter($scope));
+		if ($scopes !== null) {
+			$parts[] = 'scopes: ' . ($scopes === [] ? 'none' : implode(' ', $scopes));
+		}
+		$token['scope'] = implode(', ', $parts);
 
 		$token['lastActivity'] = date(DATE_ATOM, $token['lastActivity']);
 

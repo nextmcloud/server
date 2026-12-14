@@ -1,11 +1,16 @@
 <?xml version="1.0"?>
+<!--
+ - SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ - SPDX-FileCopyrightText: 2012-2016 ownCloud, Inc.
+ - SPDX-License-Identifier: AGPL-3.0-only
+ -->
 <info xmlns:xsi= "http://www.w3.org/2001/XMLSchema-instance"
 	  xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
 	<id>files</id>
 	<name>Files</name>
 	<summary>File Management</summary>
 	<description>File Management</description>
-	<version>2.1.0</version>
+	<version>4.0.0-dev.0</version>
 	<licence>agpl</licence>
 	<author>John Molakvoæ</author>
 	<author>Robin Appelman</author>
@@ -19,7 +24,7 @@
 	<category>files</category>
 	<bugs>https://github.com/nextcloud/server/issues</bugs>
 	<dependencies>
-		<nextcloud min-version="29" max-version="29"/>
+		<nextcloud min-version="36" max-version="36"/>
 	</dependencies>
 
 	<background-jobs>
@@ -37,14 +42,31 @@
 		<command>OCA\Files\Command\ScanAppData</command>
 		<command>OCA\Files\Command\RepairTree</command>
 		<command>OCA\Files\Command\Get</command>
+		<command>OCA\Files\Command\ListCommand</command>
 		<command>OCA\Files\Command\Put</command>
 		<command>OCA\Files\Command\Delete</command>
 		<command>OCA\Files\Command\Copy</command>
 		<command>OCA\Files\Command\Move</command>
+		<command>OCA\Files\Command\Mkdir</command>
+		<command>OCA\Files\Command\Touch</command>
+		<command>OCA\Files\Command\SanitizeFilenames</command>
+		<command>OCA\Files\Command\Mount\Refresh</command>
+		<command>OCA\Files\Command\Mount\ListMounts</command>
 		<command>OCA\Files\Command\Object\Delete</command>
 		<command>OCA\Files\Command\Object\Get</command>
 		<command>OCA\Files\Command\Object\Put</command>
+		<command>OCA\Files\Command\Object\Info</command>
+		<command>OCA\Files\Command\Object\ListObject</command>
+		<command>OCA\Files\Command\Object\Orphans</command>
+		<command>OCA\Files\Command\Object\Multi\Users</command>
+		<command>OCA\Files\Command\Object\Multi\Rename</command>
+		<command>OCA\Files\Command\WindowsCompatibleFilenames</command>
 	</commands>
+
+	<settings>
+		<admin>OCA\Files\Settings\AdminSettings</admin>
+		<personal>OCA\Files\Settings\PersonalSettings</personal>
+	</settings>
 
 	<activity>
 		<settings>
@@ -71,9 +93,5 @@
 			<order>0</order>
 		</navigation>
 	</navigations>
-
-	<settings>
-		<personal>OCA\Files\Settings\PersonalSettings</personal>
-	</settings>
 
 </info>

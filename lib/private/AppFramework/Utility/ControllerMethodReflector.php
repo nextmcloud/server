@@ -1,56 +1,50 @@
 <?php
 
 declare(strict_types=1);
-
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Bernhard Posselt <dev@bernhard-posselt.com>
- * @author Bjoern Schiessle <bjoern@schiessle.org>
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Daniel Kesselberg <mail@danielkesselberg.de>
- * @author Joas Schilling <coding@schilljs.com>
- * @author Lukas Reschke <lukas@statuscode.ch>
- * @author Morris Jobke <hey@morrisjobke.de>
- * @author Olivier Paroz <github@oparoz.com>
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- * @author Thomas Müller <thomas.mueller@tmit.eu>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OC\AppFramework\Utility;
 
 use OCP\AppFramework\Utility\IControllerMethodReflector;
+use Psr\Log\LoggerInterface;
 
 /**
  * Reads and parses annotations from doc comments
  */
 class ControllerMethodReflector implements IControllerMethodReflector {
-	public $annotations = [];
-	private $types = [];
-	private $parameters = [];
+	public array $annotations = [];
+	private array $types = [];
+	private array $parameters = [];
 	private array $ranges = [];
+	private array $stringConstraints = [];
+	private int $startLine = 0;
+	private string $file = '';
+	private ?\ReflectionMethod $reflectionMethod = null;
+
+	public function __construct(
+		private readonly LoggerInterface $logger,
+	) {
+	}
 
 	/**
 	 * @param object $object an object or classname
 	 * @param string $method the method which we want to inspect
 	 */
 	public function reflect($object, string $method) {
-		$reflection = new \ReflectionMethod($object, $method);
-		$docs = $reflection->getDocComment();
+		$this->annotations = [];
+		$this->types = [];
+		$this->parameters = [];
+		$this->ranges = [];
+		$this->stringConstraints = [];
+		$this->reflectionMethod = new \ReflectionMethod($object, $method);
+		$this->startLine = $this->reflectionMethod->getStartLine();
+		$this->file = $this->reflectionMethod->getFileName();
+
+		$docs = $this->reflectionMethod->getDocComment();
 
 		if ($docs !== false) {
 			// extract everything prefixed by @ and first letter uppercase
@@ -58,13 +52,17 @@ class ControllerMethodReflector implements IControllerMethodReflector {
 			foreach ($matches['annotation'] as $key => $annotation) {
 				$annotation = strtolower($annotation);
 				$annotationValue = $matches['parameter'][$key];
-				if (isset($annotationValue[0]) && $annotationValue[0] === '(' && $annotationValue[\strlen($annotationValue) - 1] === ')') {
+				if (str_starts_with($annotationValue, '(') && str_ends_with($annotationValue, ')')) {
 					$cutString = substr($annotationValue, 1, -1);
 					$cutString = str_replace(' ', '', $cutString);
 					$splitArray = explode(',', $cutString);
 					foreach ($splitArray as $annotationValues) {
-						[$key, $value] = explode('=', $annotationValues);
-						$this->annotations[$annotation][$key] = $value;
+						if (!str_contains($annotationValues, '=')) {
+							$this->annotations[$annotation][$annotationValues] = '';
+							continue;
+						}
+						[$paramKey, $paramValue] = explode('=', $annotationValues, 2);
+						$this->annotations[$annotation][$paramKey] = $paramValue;
 					}
 					continue;
 				}
@@ -75,7 +73,7 @@ class ControllerMethodReflector implements IControllerMethodReflector {
 			// extract type parameter information
 			preg_match_all('/@param\h+(?P<type>\w+)\h+\$(?P<var>\w+)/', $docs, $matches);
 			$this->types = array_combine($matches['var'], $matches['type']);
-			preg_match_all('/@psalm-param\h+(?P<type>\w+)<(?P<rangeMin>(-?\d+|min)),\h*(?P<rangeMax>(-?\d+|max))>\h+\$(?P<var>\w+)/', $docs, $matches);
+			preg_match_all('/@(?:psalm-)?param\h+(\?)?(?P<type>\w+)<(?P<rangeMin>(-?\d+|min)),\h*(?P<rangeMax>(-?\d+|max))>(\|null)?\h+\$(?P<var>\w+)/', $docs, $matches);
 			foreach ($matches['var'] as $index => $varName) {
 				if ($matches['type'][$index] !== 'int') {
 					// only int ranges are possible at the moment
@@ -87,9 +85,26 @@ class ControllerMethodReflector implements IControllerMethodReflector {
 					'max' => $matches['rangeMax'][$index] === 'max' ? PHP_INT_MAX : (int)$matches['rangeMax'][$index],
 				];
 			}
+
+			// extract psalm int aliases that imply a fixed range
+			preg_match_all('/@(?:psalm-)?param\h+(\?)?(?P<type>positive-int|non-negative-int|negative-int|non-positive-int)(\|null)?\h+\$(?P<var>\w+)/', $docs, $matches);
+			foreach ($matches['var'] as $index => $varName) {
+				$this->ranges[$varName] = match ($matches['type'][$index]) {
+					'positive-int' => ['min' => 1, 'max' => PHP_INT_MAX],
+					'non-negative-int' => ['min' => 0, 'max' => PHP_INT_MAX],
+					'negative-int' => ['min' => PHP_INT_MIN, 'max' => -1],
+					'non-positive-int' => ['min' => PHP_INT_MIN, 'max' => 0],
+				};
+			}
+
+			// extract psalm scalar string types
+			preg_match_all('/@(?:psalm-)?param\h+(\?)?(?P<type>non-empty-lowercase-string|non-falsy-string|non-empty-string|lowercase-string|numeric-string)(\|null)?\h+\$(?P<var>\w+)/', $docs, $matches);
+			foreach ($matches['var'] as $index => $varName) {
+				$this->stringConstraints[$varName] = $matches['type'][$index];
+			}
 		}
 
-		foreach ($reflection->getParameters() as $param) {
+		foreach ($this->reflectionMethod->getParameters() as $param) {
 			// extract type information from PHP 7 scalar types and prefer them over phpdoc annotations
 			$type = $param->getType();
 			if ($type instanceof \ReflectionNamedType) {
@@ -107,10 +122,11 @@ class ControllerMethodReflector implements IControllerMethodReflector {
 	/**
 	 * Inspects the PHPDoc parameters for types
 	 * @param string $parameter the parameter whose type comments should be
-	 * parsed
+	 *                          parsed
 	 * @return string|null type in the type parameters (@param int $something)
-	 * would return int or null if not existing
+	 *                     would return int or null if not existing
 	 */
+	#[\Override]
 	public function getType(string $parameter) {
 		if (array_key_exists($parameter, $this->types)) {
 			return $this->types[$parameter];
@@ -127,11 +143,63 @@ class ControllerMethodReflector implements IControllerMethodReflector {
 		return null;
 	}
 
+	public function getStringConstraint(string $parameter): ?string {
+		return $this->stringConstraints[$parameter] ?? null;
+	}
+
+	/**
+	 * Whether $value satisfies the psalm string type annotated for $parameter,
+	 * or true if none was annotated
+	 */
+	public function satisfiesStringConstraint(string $parameter, string $value): bool {
+		return match ($this->getStringConstraint($parameter)) {
+			'non-empty-string' => $value !== '',
+			'non-empty-lowercase-string' => $value !== '' && $value === strtolower($value),
+			'lowercase-string' => $value === strtolower($value),
+			'non-falsy-string' => $value !== '' && $value !== '0',
+			'numeric-string' => is_numeric($value),
+			default => true,
+		};
+	}
+
 	/**
 	 * @return array the arguments of the method with key => default value
 	 */
+	#[\Override]
 	public function getParameters(): array {
 		return $this->parameters;
+	}
+
+	/**
+	 * @template T
+	 *
+	 * @param class-string<T> $attributeClass
+	 */
+	#[\Override]
+	public function hasAnnotationOrAttribute(?string $annotationName, string $attributeClass): bool {
+		if (!empty($this->reflectionMethod->getAttributes($attributeClass))) {
+			return true;
+		}
+
+		if ($annotationName && $this->hasAnnotation($annotationName)) {
+			$this->logger->debug($this->reflectionMethod->getDeclaringClass()->getName() . '::' . $this->reflectionMethod->getName() . ' uses the @' . $annotationName . ' annotation and should use the #[' . $attributeClass . '] attribute instead');
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * @template T
+	 * @param class-string<T> $attributeClass
+	 * @return ?\ReflectionAttribute<T>
+	 */
+	public function getAttribute(string $attributeClass): ?\ReflectionAttribute {
+		$attributes = $this->reflectionMethod->getAttributes($attributeClass);
+		if (!empty($attributes)) {
+			return $attributes[0];
+		}
+		return null;
 	}
 
 	/**
@@ -139,6 +207,7 @@ class ControllerMethodReflector implements IControllerMethodReflector {
 	 * @param string $name the name of the annotation
 	 * @return bool true if the annotation is found
 	 */
+	#[\Override]
 	public function hasAnnotation(string $name): bool {
 		$name = strtolower($name);
 		return array_key_exists($name, $this->annotations);
@@ -158,5 +227,13 @@ class ControllerMethodReflector implements IControllerMethodReflector {
 		}
 
 		return '';
+	}
+
+	public function getStartLine(): int {
+		return $this->startLine;
+	}
+
+	public function getFile(): string {
+		return $this->file;
 	}
 }

@@ -1,24 +1,150 @@
+<!--
+ - SPDX-FileCopyrightText: 2020 Nextcloud GmbH and Nextcloud contributors
+ - SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import NcListItem from '@nextcloud/vue/components/NcListItem'
+import AppIcon from '../AppIcon.vue'
+
+const props = withDefaults(defineProps<{
+	title: string
+	thumbnailUrl?: string | null
+	subline?: string | null
+	resourceUrl?: string | null
+	icon?: string
+	rounded?: boolean
+	query?: string
+	/**
+	 * DOM id set on the option element (the <li>). The combobox input points
+	 * aria-activedescendant at this id to name the active row while focus stays
+	 * in the input.
+	 */
+	elementId?: string
+	/**
+	 * Whether this row is the selected result. Highlights it (via NcListItem's
+	 * active state) so the auto-selected first result and arrow navigation are
+	 * visible while the search input keeps focus.
+	 */
+	active?: boolean
+	/**
+	 * Render the row as a listbox option. The option itself opens the result,
+	 * because a focusable link inside an option is hidden from assistive technology.
+	 */
+	option?: boolean
+}>(), {
+	thumbnailUrl: null,
+	subline: null,
+	resourceUrl: null,
+	icon: '',
+	rounded: false,
+	query: '',
+	elementId: undefined,
+	active: false,
+	option: false,
+})
+
+const thumbnailHasError = ref(false)
+
+/** A usable thumbnail image (a preview/avatar), not errored. */
+const hasThumbnail = computed(() => isValidIconOrPreviewUrl(props.thumbnailUrl) && !thumbnailHasError.value)
+
+/** The icon is a real URL we can put in an <img>, not a legacy CSS class string. */
+const iconIsUrl = computed(() => isValidIconOrPreviewUrl(props.icon))
+
+/**
+ * App-style icon (bright glyph on a primary circle, like the app menu). Providers
+ * flag it by marking the entry rounded with an icon URL and no thumbnail.
+ */
+const isAppIcon = computed(() => props.rounded && iconIsUrl.value && !hasThumbnail.value)
+
+// null, not undefined: NcListItem defaults href to "#", which keeps the anchor focusable.
+const href = computed(() => (props.option ? null : props.resourceUrl ?? undefined) as string | undefined)
+
+watch(() => props.thumbnailUrl, () => {
+	thumbnailHasError.value = false
+})
+
+/**
+ * @param url - The url to check
+ */
+function isValidIconOrPreviewUrl(url: string | null): boolean {
+	return !!url && (/^https?:\/\//.test(url) || url.startsWith('/'))
+}
+
+/**
+ * Fall back to the icon if the thumbnail cannot be loaded.
+ */
+function thumbnailErrorHandler() {
+	thumbnailHasError.value = true
+}
+
+/**
+ * Mimic a link: new tab on middle or modifier click, same tab otherwise.
+ *
+ * @param event - The click or auxclick event
+ */
+function openOption(event: MouseEvent) {
+	// auxclick also fires for the right, back and forward buttons
+	if (!props.option || !props.resourceUrl || event.button > 1) {
+		return
+	}
+	if (event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey) {
+		window.open(props.resourceUrl, '_blank', 'noopener')
+	} else {
+		window.location.assign(props.resourceUrl)
+	}
+}
+
+/**
+ * Middle-click on a non-link starts autoscroll on Windows, which swallows the auxclick.
+ *
+ * @param event - The mousedown event
+ */
+function preventAutoscroll(event: MouseEvent) {
+	if (props.option && event.button === 1) {
+		event.preventDefault()
+	}
+}
+</script>
+
 <template>
-	<NcListItem class="result-items__item"
+	<NcListItem
+		:id="elementId"
+		class="result-item"
 		:name="title"
 		:bold="false"
-		:href="resourceUrl"
-		target="_self">
+		:role="option ? 'option' : undefined"
+		:active="active"
+		:href="href"
+		target="_self"
+		@click="openOption"
+		@auxclick="openOption"
+		@mousedown="preventAutoscroll">
 		<template #icon>
-			<div aria-hidden="true"
-				class="result-items__item-icon"
+			<AppIcon
+				v-if="isAppIcon"
+				class="result-item__app-icon"
+				:icon="icon" />
+			<div
+				v-else
+				aria-hidden="true"
+				class="result-item__icon"
 				:class="{
-					'result-items__item-icon--rounded': rounded,
-					'result-items__item-icon--no-preview': !isValidIconOrPreviewUrl(thumbnailUrl),
-					'result-items__item-icon--with-thumbnail': isValidIconOrPreviewUrl(thumbnailUrl),
-					[icon]: !isValidIconOrPreviewUrl(icon),
-				}"
-				:style="{
-					backgroundImage: isValidIconOrPreviewUrl(icon) ? `url(${icon})` : '',
+					'result-item__icon--rounded': rounded,
+					'result-item__icon--with-thumbnail': hasThumbnail,
+					[icon]: !iconIsUrl && !hasThumbnail,
 				}">
-				<img v-if="isValidIconOrPreviewUrl(thumbnailUrl) && !thumbnailHasError"
-					:src="thumbnailUrl"
+				<img
+					v-if="hasThumbnail"
+					:src="thumbnailUrl ?? undefined"
 					@error="thumbnailErrorHandler">
+				<img
+					v-else-if="iconIsUrl"
+					class="result-item__icon-img"
+					:src="icon"
+					alt=""
+					aria-hidden="true">
 			</div>
 		</template>
 		<template #subname>
@@ -27,143 +153,137 @@
 	</NcListItem>
 </template>
 
-<script>
-import NcListItem from '@nextcloud/vue/dist/Components/NcListItem.js'
-
-export default {
-	name: 'SearchResult',
-	components: {
-		NcListItem,
-	},
-	props: {
-		thumbnailUrl: {
-			type: String,
-			default: null,
-		},
-		title: {
-			type: String,
-			required: true,
-		},
-		subline: {
-			type: String,
-			default: null,
-		},
-		resourceUrl: {
-			type: String,
-			default: null,
-		},
-		icon: {
-			type: String,
-			default: '',
-		},
-		rounded: {
-			type: Boolean,
-			default: false,
-		},
-		query: {
-			type: String,
-			default: '',
-		},
-
-		/**
-		 * Only used for the first result as a visual feedback
-		 * so we can keep the search input focused but pressing
-		 * enter still opens the first result
-		 */
-		focused: {
-			type: Boolean,
-			default: false,
-		},
-	},
-	data() {
-		return {
-			thumbnailHasError: false,
-		}
-	},
-	watch: {
-		thumbnailUrl() {
-			this.thumbnailHasError = false
-		},
-	},
-	methods: {
-		isValidIconOrPreviewUrl(url) {
-			return /^https?:\/\//.test(url) || url.startsWith('/')
-		},
-		thumbnailErrorHandler() {
-			this.thumbnailHasError = true
-		},
-	},
-}
-</script>
-
 <style lang="scss" scoped>
-@use "sass:math";
-$clickable-area: 44px;
-$margin: 10px;
+.result-item {
+	padding-inline: 0;
 
-.result-items {
-    &__item {
+	:deep(a) {
+		cursor: pointer;
+		border: 2px solid transparent;
+		border-radius: var(--border-radius-large) !important;
 
-    ::v-deep a {
-            border-radius: 12px;
-            border: 2px solid transparent;
-            border-radius: var(--border-radius-large) !important;
+		// Hover/press: neutral gray fill only, no border.
+		&:active,
+		&:hover {
+			background-color: var(--color-background-hover);
+		}
 
-            &--focused {
-                background-color: var(--color-background-hover);
-            }
+		// Plain Tab into a result keeps a visible focus ring (a11y). Normally the combobox
+		// keeps focus in the input and drives selection via `active` below.
+		&:focus-visible {
+			background-color: var(--color-background-hover);
+			border-color: var(--color-border-maxcontrast);
+		}
 
-            &:active,
-            &:hover,
-            &:focus {
-                background-color: var(--color-background-hover);
-                border: 2px solid var(--color-border-maxcontrast);
-            }
+		* {
+			cursor: pointer;
+		}
+	}
 
-            * {
-                cursor: pointer;
-            }
+	// NcListItem's `active` state paints a primary fill, white text and a blue stripe.
+	// We want a neutral look: the gray hover fill plus a maxcontrast border, readable text.
+	&.list-item__wrapper--active {
+		:deep(.list-item) {
+			background-color: var(--color-background-hover);
 
-        }
+			// Keyboard selection marker: the pill the left navigation paints on its active
+			// entry. It has to hang off .list-item rather than the wrapper, because
+			// .list-item is itself positioned and paints the opaque row background, so it
+			// would cover a pseudo-element belonging to its parent.
+			&::before {
+				content: '';
+				position: absolute;
+				inset-block: calc(var(--default-grid-baseline) * 2);
+				inset-inline-start: 0;
+				width: 3px;
+				border-radius: var(--border-radius-rounded);
+				background-color: var(--color-primary-element);
+				// Zeroed by the reduced-motion theme, so no separate media query is needed.
+				animation: result-pill-in var(--animation-quick) ease-out;
+			}
 
-        &-icon {
-            overflow: hidden;
-            width: $clickable-area;
-            height: $clickable-area;
-            border-radius: var(--border-radius);
-            background-repeat: no-repeat;
-            background-position: center center;
-            background-size: 32px;
+			&:hover {
+				background-color: var(--color-background-hover);
+			}
+		}
 
-            &--rounded {
-                border-radius: math.div($clickable-area, 2);
-            }
+		// Undo the forced active text colour. Chain through the anchor to outrank
+		// NcListItem's own !important rule.
+		:deep(.list-item__anchor .list-item-content__name),
+		:deep(.list-item__anchor .list-item-content__subname),
+		:deep(.list-item__anchor .list-item-content__details),
+		:deep(.list-item__anchor .list-item-details__details) {
+			color: var(--color-main-text) !important;
+		}
+	}
 
-            &--no-preview {
-                background-size: 32px;
-            }
+	&__icon {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+		width: var(--default-clickable-area);
+		height: var(--default-clickable-area);
+		border-radius: var(--border-radius);
+		margin-inline-start: var(--default-grid-baseline);
 
-            &--with-thumbnail {
-                background-size: cover;
-            }
+		&--rounded {
+			border-radius: calc(var(--default-clickable-area) / 2);
+		}
 
-            &--with-thumbnail:not(&--rounded) {
-                // compensate for border
-                max-width: $clickable-area - 2px;
-                max-height: $clickable-area - 2px;
-                border: 1px solid var(--color-border);
-            }
+		&--with-thumbnail:not(#{&}--rounded) {
+			border: 1px solid var(--color-border);
+			// compensate for border
+			max-height: calc(var(--default-clickable-area) - 2px);
+			max-width: calc(var(--default-clickable-area) - 2px);
+		}
 
-            img {
-                // Make sure to keep ratio
-                width: 100%;
-                height: 100%;
+		// A full-bleed thumbnail (preview or avatar) fills the box.
+		&--with-thumbnail img {
+			// Make sure to keep ratio
+			width: 100%;
+			height: 100%;
 
-                object-fit: cover;
-                object-position: center;
-            }
-        }
+			object-fit: cover;
+			object-position: center;
+		}
 
-    }
+		// A small monochrome glyph (e.g. a settings section), not a thumbnail.
+		&-img {
+			width: 20px;
+			height: 20px;
+			object-fit: contain;
+			// Dark monochrome icons invert to light in dark themes.
+			filter: var(--background-invert-if-dark);
+
+			// Mime icons carry their own colours (a red PDF, a green spreadsheet), so the
+			// dark-theme invert would recolour them: red comes out cyan. Sized to match the
+			// 32px these icons had while they were painted as a background-image.
+			&[src*='/filetypes/'] {
+				width: 32px;
+				height: 32px;
+				filter: none;
+			}
+		}
+	}
+
+	// App results reuse the app-menu tile (AppIcon); size its circle to the icon column.
+	&__app-icon {
+		--app-icon-circle-size: var(--default-clickable-area);
+		margin-inline-start: var(--default-grid-baseline);
+	}
+}
+
+// Grow the pill out of the row's centre line, matching the navigation entry.
+@keyframes result-pill-in {
+	from {
+		transform: scaleY(0);
+		opacity: 0;
+	}
+
+	to {
+		transform: scaleY(1);
+		opacity: 1;
+	}
 }
 </style>

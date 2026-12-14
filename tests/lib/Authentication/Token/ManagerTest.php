@@ -3,57 +3,33 @@
 declare(strict_types=1);
 
 /**
- * @copyright Copyright (c) 2018 Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @author Roeland Jago Douma <roeland@famdouma.nl>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2018 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
 namespace Test\Authentication\Token;
 
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use OC\Authentication\Exceptions\InvalidTokenException;
 use OC\Authentication\Token\IToken;
 use OC\Authentication\Token\Manager;
 use OC\Authentication\Token\PublicKeyToken;
 use OC\Authentication\Token\PublicKeyTokenProvider;
-use PHPUnit\Framework\MockObject\MockObject;
 use Test\TestCase;
 
 class ManagerTest extends TestCase {
-	/** @var PublicKeyTokenProvider|MockObject */
-	private $publicKeyTokenProvider;
 	/** @var Manager */
 	private $manager;
 
+	#[\Override]
 	protected function setUp(): void {
 		parent::setUp();
-
-		$this->publicKeyTokenProvider = $this->createMock(PublicKeyTokenProvider::class);
-		$this->manager = new Manager(
-			$this->publicKeyTokenProvider
-		);
+		$this->manager = $this->createInstanceWithMocks(Manager::class);
 	}
 
-	public function testGenerateToken() {
+	public function testGenerateToken(): void {
 		$token = new PublicKeyToken();
 
-		$this->publicKeyTokenProvider->expects($this->once())
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('generateToken')
 			->with(
 				'token',
@@ -78,49 +54,12 @@ class ManagerTest extends TestCase {
 		$this->assertSame($token, $actual);
 	}
 
-	public function testGenerateConflictingToken() {
-		/** @var MockObject|UniqueConstraintViolationException $exception */
-		$exception = $this->createMock(UniqueConstraintViolationException::class);
-
-		$token = new PublicKeyToken();
-		$token->setUid('uid');
-
-		$this->publicKeyTokenProvider->expects($this->once())
-			->method('generateToken')
-			->with(
-				'token',
-				'uid',
-				'loginName',
-				'password',
-				'name',
-				IToken::TEMPORARY_TOKEN,
-				IToken::REMEMBER
-			)->willThrowException($exception);
-		$this->publicKeyTokenProvider->expects($this->once())
-			->method('getToken')
-			->with('token')
-			->willReturn($token);
-
-		$actual = $this->manager->generateToken(
-			'token',
-			'uid',
-			'loginName',
-			'password',
-			'name',
-			IToken::TEMPORARY_TOKEN,
-			IToken::REMEMBER
-		);
-
-		$this->assertSame($token, $actual);
-	}
-
-	public function testGenerateTokenTooLongName() {
+	public function testGenerateTokenTooLongName(): void {
 		$token = $this->createMock(IToken::class);
 		$token->method('getName')
 			->willReturn(str_repeat('a', 120) . '…');
 
-
-		$this->publicKeyTokenProvider->expects($this->once())
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('generateToken')
 			->with(
 				'token',
@@ -145,23 +84,23 @@ class ManagerTest extends TestCase {
 		$this->assertSame(121, mb_strlen($actual->getName()));
 	}
 
-	public function tokenData(): array {
+	public static function tokenData(): array {
 		return [
 			[new PublicKeyToken()],
-			[$this->createMock(IToken::class)],
+			[IToken::class],
 		];
 	}
 
 	protected function setNoCall(IToken $token) {
 		if (!($token instanceof PublicKeyToken)) {
-			$this->publicKeyTokenProvider->expects($this->never())
+			$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->never())
 				->method($this->anything());
 		}
 	}
 
 	protected function setCall(IToken $token, string $function, $return = null) {
 		if ($token instanceof PublicKeyToken) {
-			$this->publicKeyTokenProvider->expects($this->once())
+			$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 				->method($function)
 				->with($token)
 				->willReturn($return);
@@ -174,10 +113,12 @@ class ManagerTest extends TestCase {
 		}
 	}
 
-	/**
-	 * @dataProvider tokenData
-	 */
-	public function testUpdateToken(IToken $token) {
+	#[\PHPUnit\Framework\Attributes\DataProvider('tokenData')]
+	public function testUpdateToken(IToken|string $token): void {
+		if (is_string($token)) {
+			$token = $this->createMock($token);
+		}
+
 		$this->setNoCall($token);
 		$this->setCall($token, 'updateToken');
 		$this->setException($token);
@@ -185,10 +126,12 @@ class ManagerTest extends TestCase {
 		$this->manager->updateToken($token);
 	}
 
-	/**
-	 * @dataProvider tokenData
-	 */
-	public function testUpdateTokenActivity(IToken $token) {
+	#[\PHPUnit\Framework\Attributes\DataProvider('tokenData')]
+	public function testUpdateTokenActivity(IToken|string $token): void {
+		if (is_string($token)) {
+			$token = $this->createMock($token);
+		}
+
 		$this->setNoCall($token);
 		$this->setCall($token, 'updateTokenActivity');
 		$this->setException($token);
@@ -196,10 +139,12 @@ class ManagerTest extends TestCase {
 		$this->manager->updateTokenActivity($token);
 	}
 
-	/**
-	 * @dataProvider tokenData
-	 */
-	public function testGetPassword(IToken $token) {
+	#[\PHPUnit\Framework\Attributes\DataProvider('tokenData')]
+	public function testGetPassword(IToken|string $token): void {
+		if (is_string($token)) {
+			$token = $this->createMock($token);
+		}
+
 		$this->setNoCall($token);
 		$this->setCall($token, 'getPassword', 'password');
 		$this->setException($token);
@@ -209,10 +154,12 @@ class ManagerTest extends TestCase {
 		$this->assertSame('password', $result);
 	}
 
-	/**
-	 * @dataProvider tokenData
-	 */
-	public function testSetPassword(IToken $token) {
+	#[\PHPUnit\Framework\Attributes\DataProvider('tokenData')]
+	public function testSetPassword(IToken|string $token): void {
+		if (is_string($token)) {
+			$token = $this->createMock($token);
+		}
+
 		$this->setNoCall($token);
 		$this->setCall($token, 'setPassword');
 		$this->setException($token);
@@ -220,42 +167,42 @@ class ManagerTest extends TestCase {
 		$this->manager->setPassword($token, 'tokenId', 'password');
 	}
 
-	public function testInvalidateTokens() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testInvalidateTokens(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('invalidateToken')
 			->with('token');
 
 		$this->manager->invalidateToken('token');
 	}
 
-	public function testInvalidateTokenById() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testInvalidateTokenById(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('invalidateTokenById')
 			->with('uid', 42);
 
 		$this->manager->invalidateTokenById('uid', 42);
 	}
 
-	public function testInvalidateOldTokens() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testInvalidateOldTokens(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('invalidateOldTokens');
 
 		$this->manager->invalidateOldTokens();
 	}
 
-	public function testInvalidateLastUsedBefore() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testInvalidateLastUsedBefore(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('invalidateLastUsedBefore')
 			->with('user', 946684800);
 
 		$this->manager->invalidateLastUsedBefore('user', 946684800);
 	}
 
-	public function testGetTokenByUser() {
+	public function testGetTokenByUser(): void {
 		$t1 = new PublicKeyToken();
 		$t2 = new PublicKeyToken();
 
-		$this->publicKeyTokenProvider
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->method('getTokenByUser')
 			->willReturn([$t1, $t2]);
 
@@ -264,16 +211,28 @@ class ManagerTest extends TestCase {
 		$this->assertEquals([$t1, $t2], $result);
 	}
 
-	public function testRenewSessionTokenPublicKey() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testGetAllTokensByUser(): void {
+		$t1 = new PublicKeyToken();
+		$t2 = new PublicKeyToken();
+
+		$this->getAutoMock(PublicKeyTokenProvider::class)
+			->method('getAllTokensByUser')
+			->with('uid')
+			->willReturn([$t1, $t2]);
+
+		$this->assertEquals([$t1, $t2], $this->manager->getAllTokensByUser('uid'));
+	}
+
+	public function testRenewSessionTokenPublicKey(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('renewSessionToken')
 			->with('oldId', 'newId');
 
 		$this->manager->renewSessionToken('oldId', 'newId');
 	}
 
-	public function testRenewSessionInvalid() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testRenewSessionInvalid(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('renewSessionToken')
 			->with('oldId', 'newId')
 			->willThrowException(new InvalidTokenException());
@@ -282,10 +241,10 @@ class ManagerTest extends TestCase {
 		$this->manager->renewSessionToken('oldId', 'newId');
 	}
 
-	public function testGetTokenByIdPublicKey() {
+	public function testGetTokenByIdPublicKey(): void {
 		$token = $this->createMock(IToken::class);
 
-		$this->publicKeyTokenProvider->expects($this->once())
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('getTokenById')
 			->with(42)
 			->willReturn($token);
@@ -293,8 +252,8 @@ class ManagerTest extends TestCase {
 		$this->assertSame($token, $this->manager->getTokenById(42));
 	}
 
-	public function testGetTokenByIdInvalid() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testGetTokenByIdInvalid(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('getTokenById')
 			->with(42)
 			->willThrowException(new InvalidTokenException());
@@ -303,10 +262,10 @@ class ManagerTest extends TestCase {
 		$this->manager->getTokenById(42);
 	}
 
-	public function testGetTokenPublicKey() {
+	public function testGetTokenPublicKey(): void {
 		$token = new PublicKeyToken();
 
-		$this->publicKeyTokenProvider
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->method('getToken')
 			->with('tokenId')
 			->willReturn($token);
@@ -314,8 +273,8 @@ class ManagerTest extends TestCase {
 		$this->assertSame($token, $this->manager->getToken('tokenId'));
 	}
 
-	public function testGetTokenInvalid() {
-		$this->publicKeyTokenProvider
+	public function testGetTokenInvalid(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->method('getToken')
 			->with('tokenId')
 			->willThrowException(new InvalidTokenException());
@@ -324,15 +283,15 @@ class ManagerTest extends TestCase {
 		$this->manager->getToken('tokenId');
 	}
 
-	public function testRotateInvalid() {
+	public function testRotateInvalid(): void {
 		$this->expectException(InvalidTokenException::class);
 		$this->manager->rotate($this->createMock(IToken::class), 'oldId', 'newId');
 	}
 
-	public function testRotatePublicKey() {
+	public function testRotatePublicKey(): void {
 		$token = new PublicKeyToken();
 
-		$this->publicKeyTokenProvider
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->method('rotate')
 			->with($token, 'oldId', 'newId')
 			->willReturn($token);
@@ -340,52 +299,57 @@ class ManagerTest extends TestCase {
 		$this->assertSame($token, $this->manager->rotate($token, 'oldId', 'newId'));
 	}
 
-	public function testMarkPasswordInvalidPublicKey() {
+	public function testMarkPasswordInvalidPublicKey(): void {
 		$token = $this->createMock(PublicKeyToken::class);
 
-		$this->publicKeyTokenProvider->expects($this->once())
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('markPasswordInvalid')
 			->with($token, 'tokenId');
 
 		$this->manager->markPasswordInvalid($token, 'tokenId');
 	}
 
-	public function testMarkPasswordInvalidInvalidToken() {
+	public function testMarkPasswordInvalidInvalidToken(): void {
 		$this->expectException(InvalidTokenException::class);
 
 		$this->manager->markPasswordInvalid($this->createMock(IToken::class), 'tokenId');
 	}
 
-	public function testUpdatePasswords() {
-		$this->publicKeyTokenProvider->expects($this->once())
+	public function testUpdatePasswords(): void {
+		$this->getAutoMock(PublicKeyTokenProvider::class)->expects($this->once())
 			->method('updatePasswords')
 			->with('uid', 'pass');
 
 		$this->manager->updatePasswords('uid', 'pass');
 	}
 
-	public function testInvalidateTokensOfUserNoClientName() {
+	public function testInvalidateTokensOfUserNoClientName(): void {
 		$t1 = new PublicKeyToken();
 		$t2 = new PublicKeyToken();
 		$t1->setId(123);
 		$t2->setId(456);
 
-		$this->publicKeyTokenProvider
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->expects($this->once())
-			->method('getTokenByUser')
+			->method('getAllTokensByUser')
 			->with('theUser')
 			->willReturn([$t1, $t2]);
-		$this->publicKeyTokenProvider
+
+		$calls = [
+			['theUser', 123],
+			['theUser', 456],
+		];
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->expects($this->exactly(2))
 			->method('invalidateTokenById')
-			->withConsecutive(
-				['theUser', 123],
-				['theUser', 456],
-			);
+			->willReturnCallback(function () use (&$calls): void {
+				$expected = array_shift($calls);
+				$this->assertEquals($expected, func_get_args());
+			});
 		$this->manager->invalidateTokensOfUser('theUser', null);
 	}
 
-	public function testInvalidateTokensOfUserClientNameGiven() {
+	public function testInvalidateTokensOfUserClientNameGiven(): void {
 		$t1 = new PublicKeyToken();
 		$t2 = new PublicKeyToken();
 		$t3 = new PublicKeyToken();
@@ -396,12 +360,12 @@ class ManagerTest extends TestCase {
 		$t3->setId(789);
 		$t3->setName('mobile client');
 
-		$this->publicKeyTokenProvider
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->expects($this->once())
-			->method('getTokenByUser')
+			->method('getAllTokensByUser')
 			->with('theUser')
 			->willReturn([$t1, $t2, $t3]);
-		$this->publicKeyTokenProvider
+		$this->getAutoMock(PublicKeyTokenProvider::class)
 			->expects($this->once())
 			->method('invalidateTokenById')
 			->with('theUser', 456);

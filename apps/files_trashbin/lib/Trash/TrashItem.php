@@ -1,202 +1,220 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2018 Robin Appelman <robin@icewind.nl>
- *
- * @author Maxence Lange <maxence@artificial-owl.com>
- * @author Robin Appelman <robin@icewind.nl>
- *
- * @license GNU AGPL version 3 or any later version
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of the
- * License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License
- * along with this program. If not, see <http://www.gnu.org/licenses/>.
- *
+ * SPDX-FileCopyrightText: 2018 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OCA\Files_Trashbin\Trash;
 
+use OCP\Files\Cache\ICacheEntry;
 use OCP\Files\FileInfo;
 use OCP\IUser;
 
 class TrashItem implements ITrashItem {
-	/** @var ITrashBackend */
-	private $backend;
-	/** @var string */
-	private $orignalLocation;
-	/** @var int */
-	private $deletedTime;
-	/** @var string */
-	private $trashPath;
-	/** @var FileInfo */
-	private $fileInfo;
-	/** @var IUser */
-	private $user;
 
 	public function __construct(
-		ITrashBackend $backend,
-		string $originalLocation,
-		int $deletedTime,
-		string $trashPath,
-		FileInfo $fileInfo,
-		IUser $user
+		private ITrashBackend $backend,
+		private string $originalLocation,
+		private int $deletedTime,
+		private string $trashPath,
+		private FileInfo $fileInfo,
+		private IUser $user,
+		private ?IUser $deletedBy,
 	) {
-		$this->backend = $backend;
-		$this->orignalLocation = $originalLocation;
-		$this->deletedTime = $deletedTime;
-		$this->trashPath = $trashPath;
-		$this->fileInfo = $fileInfo;
-		$this->user = $user;
 	}
 
+	#[\Override]
 	public function getTrashBackend(): ITrashBackend {
 		return $this->backend;
 	}
 
+	#[\Override]
 	public function getOriginalLocation(): string {
-		return $this->orignalLocation;
+		return $this->originalLocation;
 	}
 
+	#[\Override]
 	public function getDeletedTime(): int {
 		return $this->deletedTime;
 	}
 
+	#[\Override]
 	public function getTrashPath(): string {
 		return $this->trashPath;
 	}
 
+	#[\Override]
 	public function isRootItem(): bool {
 		return substr_count($this->getTrashPath(), '/') === 1;
 	}
 
+	#[\Override]
 	public function getUser(): IUser {
 		return $this->user;
 	}
 
+	#[\Override]
 	public function getEtag() {
 		return $this->fileInfo->getEtag();
 	}
 
+	#[\Override]
 	public function getSize($includeMounts = true) {
 		return $this->fileInfo->getSize($includeMounts);
 	}
 
+	#[\Override]
 	public function getMtime() {
 		return $this->fileInfo->getMtime();
 	}
 
+	#[\Override]
 	public function getName() {
 		return $this->fileInfo->getName();
 	}
 
+	#[\Override]
 	public function getInternalPath() {
 		return $this->fileInfo->getInternalPath();
 	}
 
+	#[\Override]
 	public function getPath() {
 		return $this->fileInfo->getPath();
 	}
 
-	public function getMimetype() {
+	#[\Override]
+	public function getMimetype(): string {
 		return $this->fileInfo->getMimetype();
 	}
 
+	#[\Override]
 	public function getMimePart() {
 		return $this->fileInfo->getMimePart();
 	}
 
+	#[\Override]
 	public function getStorage() {
 		return $this->fileInfo->getStorage();
 	}
 
+	#[\Override]
 	public function getId() {
 		return $this->fileInfo->getId();
 	}
 
+	#[\Override]
 	public function isEncrypted() {
 		return $this->fileInfo->isEncrypted();
 	}
 
-	public function getPermissions() {
+	#[\Override]
+	public function getPermissions(): int {
 		return $this->fileInfo->getPermissions();
 	}
 
+	#[\Override]
 	public function getType() {
 		return $this->fileInfo->getType();
 	}
 
+	#[\Override]
 	public function isReadable() {
 		return $this->fileInfo->isReadable();
 	}
 
+	#[\Override]
 	public function isUpdateable() {
 		return $this->fileInfo->isUpdateable();
 	}
 
+	#[\Override]
 	public function isCreatable() {
 		return $this->fileInfo->isCreatable();
 	}
 
+	#[\Override]
 	public function isDeletable() {
 		return $this->fileInfo->isDeletable();
 	}
 
+	#[\Override]
 	public function isShareable() {
 		return $this->fileInfo->isShareable();
 	}
 
+	#[\Override]
 	public function isShared() {
 		return $this->fileInfo->isShared();
 	}
 
+	#[\Override]
 	public function isMounted() {
 		return $this->fileInfo->isMounted();
 	}
 
+	#[\Override]
 	public function getMountPoint() {
 		return $this->fileInfo->getMountPoint();
 	}
 
+	#[\Override]
 	public function getOwner() {
 		return $this->fileInfo->getOwner();
 	}
 
+	#[\Override]
 	public function getChecksum() {
 		return $this->fileInfo->getChecksum();
 	}
 
+	#[\Override]
 	public function getExtension(): string {
 		return $this->fileInfo->getExtension();
 	}
 
+	#[\Override]
 	public function getTitle(): string {
 		return $this->getOriginalLocation();
 	}
 
+	#[\Override]
 	public function getCreationTime(): int {
 		return $this->fileInfo->getCreationTime();
 	}
 
+	#[\Override]
 	public function getUploadTime(): int {
 		return $this->fileInfo->getUploadTime();
 	}
 
+	#[\Override]
+	public function getLastActivity(): int {
+		return $this->fileInfo->getLastActivity();
+	}
+
+	#[\Override]
 	public function getParentId(): int {
 		return $this->fileInfo->getParentId();
+	}
+
+	#[\Override]
+	public function getDeletedBy(): ?IUser {
+		return $this->deletedBy;
 	}
 
 	/**
 	 * @inheritDoc
 	 * @return array<string, int|string|bool|float|string[]|int[]>
 	 */
+	#[\Override]
 	public function getMetadata(): array {
 		return $this->fileInfo->getMetadata();
+	}
+
+	#[\Override]
+	public function getData(): ICacheEntry {
+		return $this->fileInfo->getData();
 	}
 }

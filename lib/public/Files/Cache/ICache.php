@@ -1,25 +1,11 @@
 <?php
+
 /**
- * @copyright Copyright (c) 2016, ownCloud, Inc.
- *
- * @author Christoph Wurst <christoph@winzerhof-wurst.at>
- * @author Robin Appelman <robin@icewind.nl>
- *
- * @license AGPL-3.0
- *
- * This code is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License, version 3,
- * as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU Affero General Public License for more details.
- *
- * You should have received a copy of the GNU Affero General Public License, version 3,
- * along with this program. If not, see <http://www.gnu.org/licenses/>
- *
+ * SPDX-FileCopyrightText: 2016-2024 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-FileCopyrightText: 2016 ownCloud, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
+
 namespace OCP\Files\Cache;
 
 use OCP\Files\Search\ISearchOperator;
@@ -38,9 +24,24 @@ use OCP\Files\Search\ISearchQuery;
  * @since 9.0.0
  */
 interface ICache {
+	/**
+	 * @since 9.0.0
+	 */
 	public const NOT_FOUND = 0;
+
+	/**
+	 * @since 9.0.0
+	 */
 	public const PARTIAL = 1; //only partial data available, file not cached in the database
+
+	/**
+	 * @since 9.0.0
+	 */
 	public const SHALLOW = 2; //folder in cache, but not all child files are completely scanned
+
+	/**
+	 * @since 9.0.0
+	 */
 	public const COMPLETE = 3;
 
 	/**
@@ -52,7 +53,7 @@ interface ICache {
 	public function getNumericStorageId();
 
 	/**
-	 * get the stored metadata of a file or folder
+	 * Get the stored metadata of a file or folder.
 	 *
 	 * @param string | int $file either the path of a file or folder or the file id for a file or folder
 	 * @return ICacheEntry|false the cache entry or false if the file is not found in the cache
@@ -61,30 +62,34 @@ interface ICache {
 	public function get($file);
 
 	/**
-	 * get the metadata of all files stored in $folder
+	 * Get the metadata of all files stored in $folder.
 	 *
-	 * Only returns files one level deep, no recursion
+	 * @note This only returns files one level deep with no recursion.
 	 *
 	 * @param string $folder
+	 * @param ?non-empty-string $mimeTypeFilter The mimetype or mimepart for which the content should be filtered
 	 * @return ICacheEntry[]
 	 * @since 9.0.0
 	 */
-	public function getFolderContents($folder);
+	public function getFolderContents(string $folder, ?string $mimeTypeFilter = null);
 
 	/**
-	 * get the metadata of all files stored in $folder
+	 * Get the metadata of all files stored in $folder.
 	 *
-	 * Only returns files one level deep, no recursion
+	 * @note This only returns files one level deep with no recursion.
 	 *
 	 * @param int $fileId the file id of the folder
+	 * @param ?non-empty-string $mimeTypeFilter The mimetype or mimepart for which the content should be filtered
 	 * @return ICacheEntry[]
 	 * @since 9.0.0
+	 * @since 34.0.0 The $mimetypeFilter was added.
 	 */
-	public function getFolderContentsById($fileId);
+	public function getFolderContentsById(int $fileId, ?string $mimeTypeFilter = null);
 
 	/**
-	 * store meta data for a file or folder
-	 * This will automatically call either insert or update depending on if the file exists
+	 * Store meta data for a file or folder.
+	 *
+	 * This will automatically call either insert or update depending on if the file exists.
 	 *
 	 * @param string $file
 	 * @param array $data
@@ -219,7 +224,7 @@ interface ICache {
 	 * search for files by mimetype
 	 *
 	 * @param string $mimetype either a full mimetype to search ('text/plain') or only the first part of a mimetype ('image')
-	 *        where it will search for all mimetypes in the group ('image/*')
+	 *                         where it will search for all mimetypes in the group ('image/*')
 	 * @return ICacheEntry[] an array of cache entries where the mimetype matches the search
 	 * @since 9.0.0
 	 * @deprecated 9.0.0 due to lack of pagination, not all backends might implement this
@@ -231,7 +236,7 @@ interface ICache {
 	 *
 	 * @param ISearchQuery $query
 	 * @return ICacheEntry[]
-	 * @throw \InvalidArgumentException if the cache is unable to perform the query
+	 * @throws \InvalidArgumentException if the cache is unable to perform the query
 	 * @since 12.0.0
 	 */
 	public function searchQuery(ISearchQuery $query);
@@ -280,7 +285,8 @@ interface ICache {
 	/**
 	 * Construct a cache entry from a search result row *if* the entry belongs to this storage.
 	 *
-	 * This method will be called for every item in the search results, including results from different storages.
+	 * This method is only called for search results with the same numeric storage id as this cache, but these can
+	 * still include results that don't belong to it, such as results outside a jail.
 	 * It's the responsibility of this method to return `null` for all results that don't belong to this storage.
 	 *
 	 * Additionally some implementations might need to further process the resulting entry such as modifying the path
