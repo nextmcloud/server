@@ -1,29 +1,65 @@
 ###
 # SPDX-License-Identifier: AGPL-3.0
 #
-# Author: Bernd rederlechner <bernd.rederlechner@t-systems.com
+# Author: Bernd Rederlechner <bernd.rederlechner@t-systems.com>
 #
-# Assemble a customisation for recent trunk or a stable branch
-# If trunk, no backports are considered. For stable, only the
-# backports targetted for this baseline are considered.
+# Assemble personal customisation branches for multiple
+# Nextcloud trunk and stable versions.
 #
-# Assembly fails if a PR does not merge automatically.
+# For stable builds, matching backports are preferred.
+# Trunk customisations without matching backports are rebased.
+#
+# Existing personal assembly branches may be replaced,
+# but only after a successful assembly.
+#
+# Check-only builds validate all customisations without
+# modifying remote branches.
 #
 
 name: MCLOUD custom versions
 
+run-name: MCLOUD custom versions (${{ github.actor }})
+
 on:
   workflow_dispatch:
+    inputs:
+      push_result:
+        description: Push successful customisation assemblies
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+# Prevent concurrent assembly runs for the same developer.
+concurrency:
+  group: mcloud-custom-versions-${{ github.actor }}
+  cancel-in-progress: false
 
 jobs:
   build-custom:
+    name: Assemble ${{ matrix.custombase }}
+
     strategy:
       fail-fast: false
       matrix:
-        custombase: [ "master", "stable25", "stable26", "stable27" ]
-    uses: nextmcloud/.github/.github/workflows/nmc-custom-assembly.yml@master
+        custombase:
+          - stable33
+          - stable35
+
+    uses: nextmcloud/.github/.github/workflows/nmc-custom-assembly.yml@nmc/2027-custom-build-memurats
+
     with:
-      trunk: "master"
+      trunk: 'master'
       stable: ${{ matrix.custombase }}
       result: ${{ format('customisation-{0}-{1}', github.actor, matrix.custombase) }}
+
+      # Personal development branches may be replaced.
+      replace_existing: true
+
+      # Allow check-only builds without modifying remote branches.
+      push_result: ${{ inputs.push_result }}
+
     secrets: inherit
