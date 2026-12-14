@@ -1,47 +1,188 @@
 ###
 # SPDX-License-Identifier: AGPL-3.0
 #
-# Author: Bernd rederlechner <bernd.rederlechner@t-systems.com>
+# Author: Mauro Mura <mauro-efisio.mura@t-systems.com>
 #
 # Builds a stable release package based on a release assembly
 # customisation-<version>-<increment>
 #
 # As soon as a package is deployed to production, the tag and the branch
-# MUST STAY FOR 2 years and not deleted.
+# MUST STAY FOR 2 years and not be deleted.
 #
-# Release packages, tags and customisation branches not delivered to production should
-# be deleted asap a newer release is available.
+# Release packages, tags and customisation branches not delivered
+# to production should be deleted as soon as a newer release is available.
 #
-
 
 name: MCLOUD custom server release
+
+run-name: MCLOUD server ${{ inputs.branch }}-${{ inputs.increment }}
 
 on:
   workflow_dispatch:
     inputs:
       branch:
-        description: 'Stable branch like "stable27"'
-        required: false
-        type: string
+        description: Branch to build a server release from
+        required: true
+        type: choice
+        options:
+          - stable32
+          - stable33
+          - stable34
+          - stable35
+        default: stable33
+
       increment:
-        description: 'Release increment'
+        description: Release increment
         required: true
         type: number
 
+# Prevent concurrent builds of the same release.
+concurrency:
+  group: mcloud-server-release-${{ inputs.branch }}-${{ inputs.increment }}
+  cancel-in-progress: false
+
 jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+
+    outputs:
+      stable: ${{ steps.prepare.outputs.stable }}
+      assembly: ${{ steps.prepare.outputs.assembly }}
+      tag: ${{ steps.prepare.outputs.tag }}
+
+    steps:
+      - name: Validate release parameters
+        id: prepare
+        uses: actions/github-script@v8
+        env:
+          TARGET_STABLE: ${{ inputs.branch }}
+          RELEASE_INCREMENT: ${{ inputs.increment }}
+        with:
+          script: |
+            const stable = process.env.TARGET_STABLE;
+            const increment = Number(process.env.RELEASE_INCREMENT);
+
+            // Validate stable branch name.
+            if (!/^stable[0-9]+$/.test(stable)) {
+              throw new Error(`Invalid stable branch: ${stable}`);
+            }
+
+            // Validate release increment.
+            if (
+              !Number.isSafeInteger(increment) ||
+              increment < 0
+            ) {
+              throw new Error(
+                'Release increment must be a non-negative integer.'
+              );
+            }
+
+            // Determine release parameters.
+            const assembly = `customisation-${stable}-${increment}`;
+            const tag = `${stable}-${increment}`;
+
+            const { owner, repo } = context.repo;
+
+            async function refExists(ref) {
+              try {
+                await github.rest.git.getRef({
+                  owner,
+                  repo,
+                  ref
+                });
+
+                return true;
+              } catch (error) {
+                if (error.status === 404) {
+                  return false;
+                }
+
+                throw error;
+              }
+            }
+
+            // Verify that the selected stable branch exists.
+            if (!await refExists(`heads/${stable}`)) {
+              throw new Error(
+                `Stable branch '${stable}' does not exist.`
+              );
+            }
+
+            // Protect existing assembly branches.
+            if (await refExists(`heads/${assembly}`)) {
+              throw new Error(
+                `Assembly branch '${assembly}' already exists. ` +
+                'Use a new increment or explicitly remove an unused assembly.'
+              );
+            }
+
+            // Protect existing release tags.
+            if (await refExists(`tags/${tag}`)) {
+              throw new Error(
+                `Release tag '${tag}' already exists. ` +
+                'Existing release tags must not be overwritten.'
+              );
+            }
+
+            // Protect existing GitHub releases.
+            const releases = await github.paginate(
+              github.rest.repos.listReleases,
+              {
+                owner,
+                repo,
+                per_page: 100
+              }
+            );
+
+            if (releases.some(release => release.tag_name === tag)) {
+              throw new Error(
+                `GitHub release '${tag}' already exists.`
+              );
+            }
+
+            // Provide validated release parameters to subsequent jobs.
+            core.setOutput('stable', stable);
+            core.setOutput('assembly', assembly);
+            core.setOutput('tag', tag);
+
+            core.info(`Stable branch: ${stable}`);
+            core.info(`Release increment: ${increment}`);
+            core.info(`Assembly branch: ${assembly}`);
+            core.info(`Release tag: ${tag}`);
+
+            // Write release information to the workflow summary.
+            await core.summary
+              .addHeading('MagentaCLOUD server release')
+              .addTable([
+                [
+                  { data: 'Parameter', header: true },
+                  { data: 'Value', header: true }
+                ],
+                ['Stable branch', stable],
+                ['Release increment', String(increment)],
+                ['Assembly branch', assembly],
+                ['Release tag', tag],
+                ['Precondition checks', 'Passed']
+              ])
+              .write();
+
   assemble-custom:
+    needs: prepare-release
     uses: nextmcloud/.github/.github/workflows/nmc-custom-assembly.yml@master
     with:
       trunk: 'master'
-      stable: ${{ inputs.branch || vars.CUSTOM_BRANCH || 'stable27' }}
-      result: ${{ format('customisation-{0}-{1}', inputs.branch || vars.CUSTOM_BRANCH || 'stable27', inputs.increment ) }}
+      stable: ${{ needs.prepare-release.outputs.stable }}
+      result: ${{ needs.prepare-release.outputs.assembly }}
     secrets: inherit
+
   build-custom:
+    needs:
+      - prepare-release
+      - assemble-custom
     uses: nextmcloud/.github/.github/workflows/nmc-custom-server-build.yml@master
-    needs: assemble-custom
     with:
-      stable: ${{ inputs.branch || vars.CUSTOM_BRANCH || 'stable27' }}
-      assembly: ${{ format('customisation-{0}-{1}', inputs.branch || vars.CUSTOM_BRANCH || 'stable27', inputs.increment ) }}
-      tag: ${{ format('{0}-{1}', inputs.branch || vars.CUSTOM_BRANCH || 'stable27' , inputs.increment) }}
-      prerelease: false
+      stable: ${{ needs.prepare-release.outputs.stable }}
+      assembly: ${{ needs.prepare-release.outputs.assembly }}
+      tag: ${{ needs.prepare-release.outputs.tag }}
+      prerelease: 'false'
     secrets: inherit
