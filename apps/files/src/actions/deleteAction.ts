@@ -9,6 +9,7 @@ import type { TriggeredActionContext } from '../utils/actionUtils.ts'
 import CloseSvg from '@mdi/svg/svg/close.svg?raw'
 import NetworkOffSvg from '@mdi/svg/svg/network-off.svg?raw'
 import TrashCanSvg from '@mdi/svg/svg/trash-can-outline.svg?raw'
+import { isAxiosError } from '@nextcloud/axios'
 import { Permission } from '@nextcloud/files'
 import { loadState } from '@nextcloud/initial-state'
 import { t } from '@nextcloud/l10n'
@@ -23,6 +24,53 @@ const TRASHBIN_VIEW_ID = 'trashbin'
 const queue = new PQueue({ concurrency: 5 })
 
 export const ACTION_DELETE = 'delete'
+
+// NMC customisation (NMC-6451):
+// Retry transient file locks during bulk deletion in the trashbin.
+const DELETE_RETRY_DELAYS = [500, 1000]
+const DELETE_RETRY_JITTER = 250
+
+/**
+ * Delete a node with bounded retries for transient WebDAV file locks.
+ *
+ * Retries remain within the existing queue task to avoid increasing
+ * the number of concurrent deletion requests.
+ *
+ * @param node - The node to delete
+ */
+async function deleteNodeWithRetry(node: Parameters<typeof deleteNode>[0]): Promise<void> {
+	for (const [retry, baseDelay] of DELETE_RETRY_DELAYS.entries()) {
+		try {
+			await deleteNode(node)
+			return
+		} catch (error) {
+			// Only retry transient WebDAV file locks.
+			if (!isAxiosError(error) || error.response?.status !== 423) {
+				throw error
+			}
+
+			// Apply exponential backoff with jitter to avoid
+			// triggering multiple retries at exactly the same time.
+			const delay = baseDelay
+				+ Math.floor(Math.random() * DELETE_RETRY_JITTER)
+
+			logger.debug('Retrying deletion after temporary file lock', {
+				fileId: node.fileid,
+				status: error.response.status,
+				retry: retry + 1,
+				maxRetries: DELETE_RETRY_DELAYS.length,
+				delay,
+			})
+
+			await new Promise<void>((resolve) => {
+				setTimeout(resolve, delay)
+			})
+		}
+	}
+
+	// Final attempt. Propagate any remaining error to the caller.
+	await deleteNode(node)
+}
 
 export const action: IFileAction = {
 	id: ACTION_DELETE,
@@ -86,25 +134,29 @@ export const action: IFileAction = {
 
 		// If the user cancels the deletion, we don't want to do anything
 		if (confirm === false) {
-			return Promise.all(nodes.map(() => null))
+			return nodes.map(() => null)
 		}
 
-		// Map each node to a promise that resolves with the result of exec(node)
-		const promises = nodes.map((node) => {
-			// Create a promise that resolves with the result of exec(node)
-			const promise = new Promise<boolean>((resolve) => {
-				queue.add(async () => {
-					try {
-						await deleteNode(node)
-						resolve(true)
-					} catch (error) {
-						logger.error('Error while deleting a file', { error, source: node.source, node })
-						resolve(false)
-					}
-				})
-			})
-			return promise
-		})
+		// NMC customisation (NMC-6451):
+		// Only retry bulk deletion operations in the trashbin.
+		const deleteWithRetry = view.id === TRASHBIN_VIEW_ID
+
+		// Map each node to a queued deletion task.
+		// Retries occupy the same queue slot as the original request.
+		const promises = nodes.map((node) => queue.add(async (): Promise<boolean> => {
+			try {
+				if (deleteWithRetry) {
+					await deleteNodeWithRetry(node)
+				} else {
+					await deleteNode(node)
+				}
+
+				return true
+			} catch (error) {
+				logger.error('Error while deleting a file', { error, source: node.source, node })
+				return false
+			}
+		}).then((result) => result === true))
 
 		return Promise.all(promises)
 	},
