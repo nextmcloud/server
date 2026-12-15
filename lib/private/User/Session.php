@@ -425,11 +425,11 @@ class Session implements IUserSession, Emitter {
 		IThrottler $throttler) {
 		$remoteAddress = $request->getRemoteAddress();
 		$currentDelay = $throttler->sleepDelayOrThrowOnMax($remoteAddress, 'login');
-
+	
 		if ($this->manager instanceof PublicEmitter) {
 			$this->manager->emit('\OC\User', 'preLogin', [$user, $password]);
 		}
-
+	
 		try {
 			$dbToken = $this->getTokenFromPassword($password);
 			$isTokenPassword = $dbToken !== null;
@@ -443,12 +443,12 @@ class Session implements IUserSession, Emitter {
 			// Just return on an expired token no need to check further or record a failed login
 			return false;
 		}
-
+	
 		if (!$isTokenPassword && ($this->isTokenAuthEnforced() || $this->isTwoFactorEnforced($user))) {
 			$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
 			throw new PasswordLoginForbiddenException();
 		}
-
+	
 		// Try to login with this username and password
 		if (!$this->loginWithCredentials($user, $password)) {
 			// Failed, maybe the user used their email address
@@ -456,30 +456,37 @@ class Session implements IUserSession, Emitter {
 				$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
 				return false;
 			}
-
+	
 			if ($isTokenPassword) {
-				$dbToken = $this->tokenProvider->getToken($password);
-				$userFromToken = $this->manager->get($dbToken->getUID());
-				$isValidEmailLogin = $userFromToken->getEMailAddress() === $user
-					&& $this->validateTokenLoginName($userFromToken->getEMailAddress(), $dbToken);
+				// NMC customisation (#303):
+				// Based on upstream nextcloud/server#66542.
+				// App passwords created after a UID-based login (e.g. OIDC)
+				// also accept the token owner's email address.
+				// Use the original token login name for authentication.
+				$email = $this->manager->get($dbToken->getUID())?->getEMailAddress();
+	
+				$isValidEmailLogin = $email !== null
+					&& mb_strtolower($email) === mb_strtolower($user)
+					&& mb_strtolower($dbToken->getLoginName()) === mb_strtolower($dbToken->getUID())
+					&& $this->loginWithCredentials($dbToken->getLoginName(), $password);
 			} else {
 				$users = $this->manager->getByEmail($user);
 				$isValidEmailLogin = (\count($users) === 1 && $this->loginWithCredentials($users[0]->getUID(), $password));
 			}
-
+	
 			if (!$isValidEmailLogin) {
 				$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
 				return false;
 			}
 		}
-
+	
 		if ($isTokenPassword) {
 			if ($dbToken instanceof PublicKeyToken && $dbToken->getType() === IToken::ONETIME_TOKEN) {
 				$this->tokenProvider->invalidateTokenById($dbToken->getUID(), $dbToken->getId());
 				if ($request->getPathInfo() !== '/core/getapppassword-onetime') {
 					return false;
 				}
-
+	
 				$this->session->set('one_time_token', $password);
 			} else {
 				$this->session->set('app_password', $password);
@@ -491,7 +498,7 @@ class Session implements IUserSession, Emitter {
 				$this->createSessionToken($request, $this->getUser()->getUID(), $user, $password);
 			}
 		}
-
+	
 		return true;
 	}
 
