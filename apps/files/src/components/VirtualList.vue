@@ -174,9 +174,10 @@ export default defineComponent({
 		},
 
 		itemHeight() {
-			// Align with css in FilesListVirtual
-			// 166px + 32px (name) + 16px (mtime) + 16px (padding top and bottom)
-			return this.gridMode ? (166 + 32 + 16 + 16 + 16) : 44
+			// NMC customisation (NMC-5162):
+			// Match the actual row height of the MagentaCLOUD theme
+			// to ensure correct virtual scrolling calculations.
+			return this.gridMode ? (166 + 32 + 16 + 16 + 16) : 68
 		},
 
 		// Grid mode only
