@@ -14,7 +14,7 @@
 #
 
 
-name: MCLOUD custom server release
+name: MCLOUD custom server release test
 
 on:
   workflow_dispatch:
