@@ -457,6 +457,41 @@ class OC {
 			return;
 		}
 
+		// NMC customisation (#327):
+		// Avoid persistent PHP sessions for stateless file DAV requests.
+		// Keep this after the session cookie configuration to preserve the correct security settings for SameSite cookies.
+		// Only optimise file-related DAV endpoints. CalDAV, CardDAV and requests carrying cookies retain the upstream behaviour.
+		if (
+			self::$config->getValue('nmc_skip_dav_session', false) === true
+			&& self::$SUBURI === '/remote.php'
+			&& session_status() === PHP_SESSION_NONE
+			&& empty($_COOKIE)
+			&& $request->getHeader('Cookie') === ''
+			&& preg_match('/^(?:Basic|Bearer)[ \t]+\S+$/iD', $request->getHeader('Authorization')) === 1
+		) {
+			try {
+				$pathInfo = $request->getPathInfo();
+			} catch (\Exception $e) {
+				// Fall back to the standard session handling if the
+				// request path cannot be resolved.
+				$pathInfo = false;
+			}
+		
+			if (is_string($pathInfo)) {
+				$isFileDavRequest =
+					$pathInfo === '/webdav'
+					|| str_starts_with($pathInfo, '/webdav/')
+					|| $pathInfo === '/dav/files'
+					|| str_starts_with($pathInfo, '/dav/files/')
+					|| $pathInfo === '/dav/uploads'
+					|| str_starts_with($pathInfo, '/dav/uploads/');
+		
+				if ($isFileDavRequest) {
+					return;
+				}
+			}
+		}
+
 		// Let the session name be changed in the initSession Hook
 		$sessionName = OC_Util::getInstanceId();
 
