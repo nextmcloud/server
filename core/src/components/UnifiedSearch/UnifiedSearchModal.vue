@@ -131,8 +131,7 @@
 									:user="filter.user"
 									:size="24"
 									disableMenu
-									hideStatus
-									:hideFavorite="false" />
+									hideStatus />
 								<IconCalendarBlankOutline v-else-if="filter.type === 'date'" />
 								<img v-else :src="filter.icon" alt="">
 							</template>
@@ -210,7 +209,7 @@
 									v-for="(result, index) in group.results"
 									:key="index"
 									v-bind="result"
-									:role="isSmallMobile ? undefined : 'option'"
+									:option="!isSmallMobile"
 									:elementId="rowElementId(group.id, index, group.unfiltered)"
 									:active="activeDescendantId === rowElementId(group.id, index, group.unfiltered)" />
 							</ul>
@@ -1482,8 +1481,7 @@ export default defineComponent({
 		},
 
 		/**
-		 * Follow a result's url. Rows are plain <a href target="_self"> links, so a
-		 * same-tab location change is equivalent to the user clicking the anchor.
+		 * Follow a result's url in the same tab, like clicking the row.
 		 *
 		 * @param url the resource url to open
 		 */

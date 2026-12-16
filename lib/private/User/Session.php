@@ -227,7 +227,7 @@ class Session implements IUserSession, Emitter {
 			$token = $appPassword;
 		}
 
-		if (!$this->validateToken($token, checkOwner: true)) {
+		if ($this->validateToken($token, checkOwner: true) === null) {
 			// Session was invalidated
 			$this->logout();
 		}
@@ -330,9 +330,22 @@ class Session implements IUserSession, Emitter {
 	 */
 	#[\Override]
 	public function login($uid, $password) {
+		$this->manager->emit('\OC\User', 'preLogin', [$uid, $password]);
+		return $this->loginWithCredentials($uid, $password);
+	}
+
+	/**
+	 * Log a user in with a login name and either a password or an app token
+	 *
+	 * Callers emit the preLogin hook themselves.
+	 *
+	 * @throws LoginException
+	 */
+	protected function loginWithCredentials(string $uid, string $password): bool {
 		$this->session->regenerateId();
-		if ($this->validateToken($password, $uid)) {
-			return $this->loginWithToken($password);
+		$dbToken = $this->validateToken($password, $uid);
+		if ($dbToken !== null) {
+			return $this->loginWithToken($dbToken, $this->getTokenLoginPassword($dbToken, $password));
 		}
 		return $this->loginWithPassword($uid, $password);
 	}
@@ -412,11 +425,11 @@ class Session implements IUserSession, Emitter {
 		IThrottler $throttler) {
 		$remoteAddress = $request->getRemoteAddress();
 		$currentDelay = $throttler->sleepDelayOrThrowOnMax($remoteAddress, 'login');
-
+	
 		if ($this->manager instanceof PublicEmitter) {
 			$this->manager->emit('\OC\User', 'preLogin', [$user, $password]);
 		}
-
+	
 		try {
 			$dbToken = $this->getTokenFromPassword($password);
 			$isTokenPassword = $dbToken !== null;
@@ -430,43 +443,50 @@ class Session implements IUserSession, Emitter {
 			// Just return on an expired token no need to check further or record a failed login
 			return false;
 		}
-
+	
 		if (!$isTokenPassword && ($this->isTokenAuthEnforced() || $this->isTwoFactorEnforced($user))) {
 			$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
 			throw new PasswordLoginForbiddenException();
 		}
-
+	
 		// Try to login with this username and password
-		if (!$this->login($user, $password)) {
+		if (!$this->loginWithCredentials($user, $password)) {
 			// Failed, maybe the user used their email address
 			if (!filter_var($user, FILTER_VALIDATE_EMAIL)) {
 				$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
 				return false;
 			}
-
+	
 			if ($isTokenPassword) {
-				$dbToken = $this->tokenProvider->getToken($password);
-				$userFromToken = $this->manager->get($dbToken->getUID());
-				$isValidEmailLogin = $userFromToken->getEMailAddress() === $user
-					&& $this->validateTokenLoginName($userFromToken->getEMailAddress(), $dbToken);
+				// NMC customisation (#303):
+				// Based on upstream nextcloud/server#66542.
+				// App passwords created after a UID-based login (e.g. OIDC)
+				// also accept the token owner's email address.
+				// Use the original token login name for authentication.
+				$email = $this->manager->get($dbToken->getUID())?->getEMailAddress();
+	
+				$isValidEmailLogin = $email !== null
+					&& mb_strtolower($email) === mb_strtolower($user)
+					&& mb_strtolower($dbToken->getLoginName()) === mb_strtolower($dbToken->getUID())
+					&& $this->loginWithCredentials($dbToken->getLoginName(), $password);
 			} else {
 				$users = $this->manager->getByEmail($user);
-				$isValidEmailLogin = (\count($users) === 1 && $this->login($users[0]->getUID(), $password));
+				$isValidEmailLogin = (\count($users) === 1 && $this->loginWithCredentials($users[0]->getUID(), $password));
 			}
-
+	
 			if (!$isValidEmailLogin) {
 				$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $user, $password);
 				return false;
 			}
 		}
-
+	
 		if ($isTokenPassword) {
 			if ($dbToken instanceof PublicKeyToken && $dbToken->getType() === IToken::ONETIME_TOKEN) {
 				$this->tokenProvider->invalidateTokenById($dbToken->getUID(), $dbToken->getId());
 				if ($request->getPathInfo() !== '/core/getapppassword-onetime') {
 					return false;
 				}
-
+	
 				$this->session->set('one_time_token', $password);
 			} else {
 				$this->session->set('app_password', $password);
@@ -478,7 +498,7 @@ class Session implements IUserSession, Emitter {
 				$this->createSessionToken($request, $this->getUser()->getUID(), $user, $password);
 			}
 		}
-
+	
 		return true;
 	}
 
@@ -613,30 +633,25 @@ class Session implements IUserSession, Emitter {
 	}
 
 	/**
-	 * Log an user in with a given token (id)
+	 * Decrypt the login password stored in a token
 	 *
-	 * @param string $token
-	 * @return boolean
+	 * @return string the password, or an empty string for passwordless tokens
+	 */
+	private function getTokenLoginPassword(IToken $dbToken, string $token): string {
+		try {
+			return $this->tokenProvider->getPassword($dbToken, $token);
+		} catch (PasswordlessTokenException $ex) {
+			return '';
+		}
+	}
+
+	/**
+	 * Log an user in with a given token
+	 *
 	 * @throws LoginException if an app canceled the login process or the user is not enabled
 	 */
-	private function loginWithToken($token) {
-		try {
-			$dbToken = $this->tokenProvider->getToken($token);
-		} catch (InvalidTokenException $ex) {
-			return false;
-		}
+	private function loginWithToken(IToken $dbToken, string $password) {
 		$uid = $dbToken->getUID();
-
-		// When logging in with token, the password must be decrypted first before passing to login hook
-		$password = '';
-		try {
-			$password = $this->tokenProvider->getPassword($dbToken, $token);
-		} catch (PasswordlessTokenException $ex) {
-			// Ignore and use empty string instead
-		}
-
-		$this->manager->emit('\OC\User', 'preLogin', [$dbToken->getLoginName(), $password]);
-
 		$user = $this->manager->get($uid);
 		if (is_null($user)) {
 			// user does not exist
@@ -801,8 +816,9 @@ class Session implements IUserSession, Emitter {
 	 *
 	 * @param ?string $user The login name
 	 * @param bool $checkOwner Whether the token must belong to the session user
+	 * @return ?\OCP\Authentication\Token\IToken the token if it is valid, null otherwise
 	 */
-	private function validateToken(string $token, ?string $user = null, bool $checkOwner = false): bool {
+	private function validateToken(string $token, ?string $user = null, bool $checkOwner = false): ?\OCP\Authentication\Token\IToken {
 		try {
 			$dbToken = $this->tokenProvider->getToken($token);
 		} catch (InvalidTokenException $ex) {
@@ -811,15 +827,15 @@ class Session implements IUserSession, Emitter {
 				'user' => $user,
 				'exception' => $ex,
 			]);
-			return false;
+			return null;
 		}
 
 		if (!is_null($user) && !$this->validateTokenLoginName($user, $dbToken)) {
-			return false;
+			return null;
 		}
 
 		if ($checkOwner && !$this->validateTokenOwner($dbToken)) {
-			return false;
+			return null;
 		}
 
 		$reason = [];
@@ -830,7 +846,7 @@ class Session implements IUserSession, Emitter {
 				'token name' => $dbToken->getName(),
 				...$reason,
 			]);
-			return false;
+			return null;
 		}
 
 		// Update token scope
@@ -838,7 +854,7 @@ class Session implements IUserSession, Emitter {
 
 		$this->tokenProvider->updateTokenActivity($dbToken);
 
-		return true;
+		return $dbToken;
 	}
 
 	/**
@@ -933,11 +949,13 @@ class Session implements IUserSession, Emitter {
 			$this->session->clear();
 		}
 
-		if (!$this->loginWithToken($token)) {
+		$password = $this->getTokenLoginPassword($dbToken, $token);
+		$this->manager->emit('\OC\User', 'preLogin', [$dbToken->getLoginName(), $password]);
+		if (!$this->loginWithToken($dbToken, $password)) {
 			$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $dbToken->getUID(), $token);
 			return false;
 		}
-		if (!$this->validateToken($token)) {
+		if ($this->validateToken($token) === null) {
 			$this->handleLoginFailed($throttler, $currentDelay, $remoteAddress, $dbToken->getUID(), $token);
 			return false;
 		}

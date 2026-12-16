@@ -36,6 +36,9 @@ class JobList implements IJobList {
 	/** @var array<string, string> */
 	protected array $alreadyVisitedParallelBlocked = [];
 
+	/** @var list<string> */
+	private array $excludedJobClasses;
+
 	public function __construct(
 		protected readonly IDBConnection $connection,
 		protected readonly IConfig $config,
@@ -43,6 +46,10 @@ class JobList implements IJobList {
 		protected readonly LoggerInterface $logger,
 		protected readonly ISnowflakeGenerator $snowflakeGenerator,
 	) {
+		$excludedJobClasses = $this->config->getSystemValue('excluded_jobs', []);
+		$this->excludedJobClasses = is_array($excludedJobClasses)
+			? array_values(array_map(static fn ($class): string => ltrim((string)$class, '\\'), $excludedJobClasses))
+			: [];
 	}
 
 	#[Override]
@@ -195,6 +202,10 @@ class JobList implements IJobList {
 			$query->andWhere($query->expr()->orX(...$orClasses));
 		}
 
+		if (!empty($this->excludedJobClasses)) {
+			$query->andWhere($query->expr()->notIn('class', $query->createNamedParameter($this->excludedJobClasses, IQueryBuilder::PARAM_STR_ARRAY)));
+		}
+
 		$result = $query->executeQuery();
 		$row = $result->fetchAssociative();
 		$result->closeCursor();
@@ -248,7 +259,7 @@ class JobList implements IJobList {
 			$update = $this->connection->getQueryBuilder();
 			$update->update('jobs')
 				->set('reserved_at', $update->createNamedParameter($this->timeFactory->getTime()))
-				->set('last_checked', $update->createNamedParameter($this->timeFactory->getTime()))
+				->set('last_checked', $update->createNamedParameter($this->timeFactory->getTime() + 1))
 				->where($update->expr()->eq('id', $update->createParameter('jobid')))
 				->andWhere($update->expr()->eq('reserved_at', $update->createParameter('reserved_at')))
 				->andWhere($update->expr()->eq('last_checked', $update->createParameter('last_checked')));
