@@ -36,6 +36,14 @@ readonly class UserPlugin implements ISearchPlugin {
 
 	#[\Override]
 	public function search(string $search, int $limit, int $offset, ISearchResult $searchResult): bool {
+		// NMC customisation:
+		// With sharee enumeration disabled, email-based recipient lookup is handled by the MailPlugin.
+		// Skip the redundant user search to avoid expensive case-insensitive database queries on large user bases.
+		if ($this->appConfig->getValueString('core', 'shareapi_allow_share_dialog_user_enumeration', 'yes') !== 'yes') {
+			$searchResult->addResultSet(new SearchResultType('users'), [], []);
+			return false;
+		}
+
 		/** @var IUser $currentUser */
 		$currentUser = $this->userSession->getUser();
 
